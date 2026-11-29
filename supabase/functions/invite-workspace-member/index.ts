@@ -28,6 +28,7 @@ Deno.serve(async (request) => {
     return respond(500, { error: 'The invite function is missing Supabase environment settings.' })
   }
 
+  // Use the caller's session for workspace reads; reserve the admin client for invitation writes.
   const authorization = request.headers.get('Authorization')
   if (!authorization) return respond(401, { error: 'Sign in before inviting a member.' })
 

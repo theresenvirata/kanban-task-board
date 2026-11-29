@@ -52,7 +52,27 @@ Security (RLS) restricts access to authorized workspace members.
 
 The app communicates directly with Supabase from the frontend and provides
 loading, empty, and error states to make sync and setup issues visible. Email
-invitations also require the Supabase invitation function and Auth email
-delivery to be configured.
+invitations use a Supabase Edge Function so the service-role key never reaches
+the browser. From the project root, link the Supabase CLI to your project and
+deploy the function:
+
+```sh
+supabase functions deploy invite-workspace-member
+```
+
+Configure Supabase Auth email delivery and the allowed redirect URLs for
+invitation links. Set the optional `APP_URL` Edge Function secret if the app's
+URL differs from the Supabase Auth Site URL. Keep `SUPABASE_SERVICE_ROLE_KEY`
+only in the Edge Function environment; never put it in a frontend `VITE_`
+variable. If the app reports that it could not reach the invitation service,
+check that the function is deployed to the same Supabase project configured in
+`.env.local`, then inspect its logs and the browser network error. If the
+function reports permission denied for `workspace_invitations`, run
+[`supabase/invite_function_permissions.sql`](./supabase/invite_function_permissions.sql)
+in the Supabase SQL Editor to grant its server-side role the required access.
+
+Tags can be created, renamed, recolored, and removed from **Manage tags**.
+The tag manager shows how many tasks use each tag; deleting a tag also removes
+it from those tasks after confirmation.
 
 Copyright © 2026 Therese Virata.

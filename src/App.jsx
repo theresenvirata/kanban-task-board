@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { FunctionsHttpError } from '@supabase/supabase-js'
 import { createGuestSession, getOrCreateGuestSession, isSupabaseConfigured, supabase } from './lib/supabase.js'
 import './App.css'
 
@@ -10,6 +11,20 @@ const columns = [
 ]
 
 const priorities = ['low', 'normal', 'high']
+
+async function getInviteErrorMessage(error) {
+  if (!(error instanceof FunctionsHttpError)) return error.message
+
+  const response = error.context.clone()
+  try {
+    const body = await response.json()
+    if (typeof body?.error === 'string') return body.error
+    return `The invitation service returned HTTP ${response.status} without an error message.`
+  } catch (parseError) {
+    return `The invitation service returned HTTP ${response.status}, but its error response could not be read: ${parseError.message}`
+  }
+}
+
 const emptyTask = {
   title: '',
   description: '',
@@ -202,7 +217,7 @@ function App() {
   const [teamModalOpen, setTeamModalOpen] = useState(false)
   const [labelsModalOpen, setLabelsModalOpen] = useState(false)
   const [memberSearch, setMemberSearch] = useState('')
-  const [labelDraft, setLabelDraft] = useState({ name: '', color: '#738f79' })
+  const [labelDraft, setLabelDraft] = useState({ id: null, name: '', color: '#738f79' })
   const [comments, setComments] = useState([])
   const [commentsLoading, setCommentsLoading] = useState(false)
   const [commentDraft, setCommentDraft] = useState('')
@@ -432,7 +447,7 @@ function App() {
   }
 
   const openLabelsManager = () => {
-    setLabelDraft({ name: '', color: '#738f79' })
+    setLabelDraft({ id: null, name: '', color: '#738f79' })
     setError('')
     setLabelsModalOpen(true)
   }
@@ -483,7 +498,10 @@ function App() {
     )
 
     if (inviteError) {
-      setError(`Could not invite ${email}: ${inviteError.message}`)
+      const message = inviteError.name === 'FunctionsFetchError'
+        ? 'Could not reach the invitation service. Confirm that invite-workspace-member is deployed to this Supabase project, and check the browser network and Edge Function logs.'
+        : await getInviteErrorMessage(inviteError)
+      setError(`Could not invite ${email}: ${message}`)
     } else {
       const messages = {
         added: `Added ${email} to this workspace.`,
@@ -506,32 +524,49 @@ function App() {
     setSaving(false)
   }
 
-  const createWorkspaceLabel = async (event) => {
+  const saveWorkspaceLabel = async (event) => {
     event.preventDefault()
     if (!supabase || !user || !activeWorkspaceId || !labelDraft.name.trim()) return
     setSaving(true)
     setError('')
-    const { data, error: createError } = await supabase
-      .from('workspace_labels')
-      .insert({
-        workspace_id: activeWorkspaceId,
-        name: labelDraft.name.trim(),
-        color: labelDraft.color,
-      })
+    const labelData = { name: labelDraft.name.trim(), color: labelDraft.color }
+    let labelQuery = supabase.from('workspace_labels')
+    if (labelDraft.id) {
+      labelQuery = labelQuery
+        .update(labelData)
+        .eq('id', labelDraft.id)
+        .eq('workspace_id', activeWorkspaceId)
+    } else {
+      labelQuery = labelQuery.insert({ ...labelData, workspace_id: activeWorkspaceId })
+    }
+
+    const { data, error: saveError } = await labelQuery
       .select('id, name, color, created_at')
       .single()
 
-    if (createError) {
-      setError(`Could not create label: ${createError.message}`)
+    if (saveError) {
+      setError(`Could not ${labelDraft.id ? 'update' : 'create'} tag: ${saveError.message}`)
     } else {
-      setWorkspaceLabels((current) => [...current, data].sort((a, b) => a.name.localeCompare(b.name)))
-      setLabelDraft({ name: '', color: '#738f79' })
+      setWorkspaceLabels((current) => {
+        const nextLabels = labelDraft.id
+          ? current.map((label) => label.id === data.id ? data : label)
+          : [...current, data]
+        return nextLabels.sort((a, b) => a.name.localeCompare(b.name))
+      })
+      setTasks((current) => current.map((task) => ({
+        ...task,
+        labels: (task.labels ?? []).map((label) => label.id === data.id ? data : label),
+      })))
+      setLabelDraft({ id: null, name: '', color: '#738f79' })
     }
     setSaving(false)
   }
 
-  const deleteWorkspaceLabel = async (labelId) => {
+  const deleteWorkspaceLabel = async (labelId, labelName, taskCount) => {
     if (!supabase || !activeWorkspaceId) return
+    if (taskCount > 0 && !window.confirm(
+      `Delete "${labelName}"? It will also be removed from ${taskCount} ${taskCount === 1 ? 'task' : 'tasks'}.`,
+    )) return
     setSaving(true)
     setError('')
     const { error: deleteError } = await supabase
@@ -541,10 +576,13 @@ function App() {
       .eq('workspace_id', activeWorkspaceId)
 
     if (deleteError) {
-      setError(`Could not remove label: ${deleteError.message}`)
+      setError(`Could not delete tag: ${deleteError.message}`)
     } else {
       setWorkspaceLabels((current) => current.filter((label) => label.id !== labelId))
       if (labelFilter === labelId) setLabelFilter('')
+      setLabelDraft((current) => current.id === labelId
+        ? { id: null, name: '', color: '#738f79' }
+        : current)
       await loadTasks()
     }
     setSaving(false)
@@ -971,13 +1009,13 @@ function App() {
           )}
           <div className="label-filter-tools">
             <label className="label-filter">
-              <span className="context-label">LABEL</span>
+              <span className="context-label">TAG</span>
               <select value={labelFilter} onChange={(event) => setLabelFilter(event.target.value)} aria-label="Filter tasks by label">
                 <option value="">All labels</option>
                 {workspaceLabels.map((label) => <option value={label.id} key={label.id}>{label.name}</option>)}
               </select>
             </label>
-            <button className="quiet-button" type="button" onClick={openLabelsManager}>Manage labels</button>
+            <button className="quiet-button" type="button" onClick={openLabelsManager}>Manage tags</button>
           </div>
         </div>
 
@@ -1122,8 +1160,8 @@ function App() {
             </section>
             <section className="task-detail-section">
               <div className="task-section-heading">
-                <strong>Labels</strong>
-                <button className="inline-manage" type="button" onClick={openLabelsManager}>Manage labels</button>
+                <strong>Tags</strong>
+                <button className="inline-manage" type="button" onClick={openLabelsManager}>Manage tags</button>
               </div>
               {workspaceLabels.length ? (
                 <div className="selection-grid">
@@ -1144,7 +1182,7 @@ function App() {
                     </label>
                   ))}
                 </div>
-              ) : <p className="selection-empty">Create labels to organize this task.</p>}
+              ) : <p className="selection-empty">Create tags to organize this task.</p>}
             </section>
             {editingTask && (
               <section className="comments-section">
@@ -1235,14 +1273,17 @@ function App() {
       )}
 
       {labelsModalOpen && (
-        <CollectionManagerDialog
-          title="Workspace labels"
-          description="Create colored labels to categorize and filter workspace tasks."
+        <TagManagerDialog
+          title="Workspace tags"
+          description="Create and customize tags for this workspace. See how many tasks use each tag."
           items={workspaceLabels}
+          tasks={tasks}
           draft={labelDraft}
           onDraftChange={setLabelDraft}
-          onSubmit={createWorkspaceLabel}
+          onSubmit={saveWorkspaceLabel}
           onDelete={deleteWorkspaceLabel}
+          onEdit={(item) => setLabelDraft({ id: item.id, name: item.name, color: item.color })}
+          onCancelEdit={() => setLabelDraft({ id: null, name: '', color: '#738f79' })}
           saving={saving}
           error={error}
           onClose={() => setLabelsModalOpen(false)}
@@ -1335,14 +1376,17 @@ function MemberAvatar({ member, small = false }) {
   )
 }
 
-function CollectionManagerDialog({
+function TagManagerDialog({
   title,
   description,
   items,
+  tasks,
   draft,
   onDraftChange,
   onSubmit,
   onDelete,
+  onEdit,
+  onCancelEdit,
   saving,
   error,
   onClose,
@@ -1358,7 +1402,7 @@ function CollectionManagerDialog({
         <form onSubmit={onSubmit}>
           <div className="collection-form-row">
             <label className="form-field">
-              <span>Label name</span>
+              <span>Tag name</span>
               <input
                 autoFocus
                 required
@@ -1374,33 +1418,56 @@ function CollectionManagerDialog({
                 type="color"
                 value={draft.color}
                 onChange={(event) => onDraftChange({ ...draft, color: event.target.value })}
-                aria-label={`${isTeam ? 'Member' : 'Label'} color`}
+                aria-label="Tag color"
               />
             </label>
           </div>
-          <button className="primary-button collection-add-button" type="submit" disabled={saving || !draft.name.trim()}>
-            {saving ? 'Saving…' : 'Create label'}
-          </button>
+          <div className="collection-form-actions">
+            <button className="primary-button collection-add-button" type="submit" disabled={saving || !draft.name.trim()}>
+              {saving ? 'Saving…' : draft.id ? 'Save changes' : 'Create tag'}
+            </button>
+            {draft.id && (
+              <button className="secondary-button" type="button" onClick={onCancelEdit} disabled={saving}>
+                Cancel edit
+              </button>
+            )}
+          </div>
         </form>
         {error && <p className="account-error" role="alert">{error}</p>}
         <div className="collection-list">
-          <strong>Current labels</strong>
-          {items.length ? items.map((item) => (
-            <div className="collection-item" key={item.id}>
-              <span className="label-swatch" style={{ backgroundColor: item.color }} />
-              <span>{item.name}</span>
-              <button
-                className="icon-button collection-remove"
-                type="button"
-                aria-label={`Remove ${item.name}`}
-                title={`Remove ${item.name}`}
-                onClick={() => onDelete(item.id)}
-                disabled={saving}
-              >
-                <Icon name="trash" size={15} />
-              </button>
-            </div>
-          )) : <p className="selection-empty">No custom labels created yet.</p>}
+          <strong>Tags in this workspace</strong>
+          {items.length ? items.map((item) => {
+            const taskCount = tasks.filter((task) =>
+              task.labels?.some((label) => label.id === item.id),
+            ).length
+            return (
+              <div className="collection-item" key={item.id}>
+                <span className="label-swatch" style={{ backgroundColor: item.color }} />
+                <strong className="collection-item-name">{item.name}</strong>
+                <span className="collection-usage">
+                  {taskCount} {taskCount === 1 ? 'task' : 'tasks'}
+                </span>
+                <div className="collection-item-actions">
+                  <button
+                    className="collection-action"
+                    type="button"
+                    onClick={() => onEdit(item)}
+                    disabled={saving}
+                  >
+                    Edit
+                  </button>
+                  <button
+                    className="collection-action collection-remove"
+                    type="button"
+                    onClick={() => onDelete(item.id, item.name, taskCount)}
+                    disabled={saving}
+                  >
+                    Delete
+                  </button>
+                </div>
+              </div>
+            )
+          }) : <p className="selection-empty">No tags yet. Add one above to organize tasks.</p>}
         </div>
         <div className="modal-actions">
           <button className="secondary-button" type="button" onClick={onClose}>Done</button>

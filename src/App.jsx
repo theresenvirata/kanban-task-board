@@ -208,7 +208,16 @@ async function fetchWorkspaces(userId) {
     .order('created_at', { ascending: true })
 }
 
+function getNavigationFromLocation() {
+  const searchParams = new URLSearchParams(window.location.search)
+  return {
+    workspaceId: searchParams.get('workspace'),
+    view: searchParams.get('view') === 'my_tasks' ? 'my_tasks' : 'board',
+  }
+}
+
 function App() {
+  const [initialNavigation] = useState(getNavigationFromLocation)
   const [user, setUser] = useState(null)
   const [tasks, setTasks] = useState([])
   const [workspaceMembers, setWorkspaceMembers] = useState([])
@@ -216,7 +225,7 @@ function App() {
   const [labelFilter, setLabelFilter] = useState('')
   const [workspaces, setWorkspaces] = useState([])
   const [activeWorkspaceId, setActiveWorkspaceId] = useState(null)
-  const [activeView, setActiveView] = useState('board')
+  const [activeView, setActiveView] = useState(initialNavigation.view)
   const [loading, setLoading] = useState(isSupabaseConfigured)
   const [authLoading, setAuthLoading] = useState(isSupabaseConfigured)
   const [error, setError] = useState('')
@@ -242,6 +251,7 @@ function App() {
   const [draggedTaskId, setDraggedTaskId] = useState(null)
   const lastAuthUserId = useRef(null)
   const activeWorkspaceIdRef = useRef(null)
+  const workspaceLoadRequestId = useRef(0)
   const commentsRequestId = useRef(0)
   const userId = user?.id
   const activeWorkspace = workspaces.find((workspace) => workspace.id === activeWorkspaceId) ?? null
@@ -250,6 +260,15 @@ function App() {
     : [user?.user_metadata?.first_name, user?.user_metadata?.last_name].filter(Boolean).join(' ')
   const avatarInitial = profileName[0] ?? user?.email?.[0] ?? 'G'
   const accountLabel = profileName || user?.email || 'Guest session'
+
+  useEffect(() => {
+    if (!activeWorkspaceId) return
+    const url = new URL(window.location.href)
+    url.searchParams.set('workspace', activeWorkspaceId)
+    if (activeView === 'my_tasks') url.searchParams.set('view', 'my_tasks')
+    else url.searchParams.delete('view')
+    window.history.replaceState(window.history.state, '', url)
+  }, [activeWorkspaceId, activeView])
 
   const loadTasks = useCallback(async () => {
     if (!supabase || !userId || !activeWorkspaceId) return
@@ -265,6 +284,42 @@ function App() {
     }
     setLoading(false)
   }, [userId, activeWorkspaceId, workspaceMembers, activeWorkspace?.type])
+
+  const loadWorkspaceData = useCallback(async (workspaceId = activeWorkspaceId) => {
+    if (!supabase || !userId || !workspaceId) return
+    const workspace = workspaces.find((item) => item.id === workspaceId)
+    if (!workspace) return
+
+    const requestId = ++workspaceLoadRequestId.current
+    const [taskResult, memberResult, labelResult] = await Promise.all([
+      fetchTasks(workspaceId),
+      supabase.rpc('get_workspace_members', { target_workspace_id: workspaceId }),
+      supabase
+        .from('workspace_labels')
+        .select('id, name, color, created_at')
+        .eq('workspace_id', workspaceId)
+        .order('name', { ascending: true }),
+    ])
+    if (
+      requestId !== workspaceLoadRequestId.current
+      || lastAuthUserId.current !== userId
+      || activeWorkspaceIdRef.current !== workspaceId
+    ) return
+
+    const members = memberResult.data ?? []
+    setWorkspaceMembers(members)
+    setTasks(attachWorkspaceMembers(taskResult.data ?? [], members, workspace.type))
+    setWorkspaceLabels(labelResult.data ?? [])
+    const loadError = taskResult.error
+      ? `Could not load tasks: ${taskResult.error.message}`
+      : memberResult.error
+        ? `Could not load workspace members: ${memberResult.error.message}`
+        : labelResult.error
+          ? `Could not load labels: ${labelResult.error.message}`
+          : ''
+    setError(loadError)
+    setLoading(false)
+  }, [userId, activeWorkspaceId, workspaces])
 
   useEffect(() => {
     if (!supabase) return undefined
@@ -335,8 +390,9 @@ function App() {
         const availableWorkspaces = data ?? []
         setWorkspaces(availableWorkspaces)
         const currentId = activeWorkspaceIdRef.current
-        const nextWorkspaceId = availableWorkspaces.some((workspace) => workspace.id === currentId)
-          ? currentId
+        const preferredWorkspaceId = currentId ?? initialNavigation.workspaceId
+        const nextWorkspaceId = availableWorkspaces.some((workspace) => workspace.id === preferredWorkspaceId)
+          ? preferredWorkspaceId
           : availableWorkspaces.find((workspace) =>
             workspace.owner_id === userId && workspace.name === 'Personal',
           )?.id ?? availableWorkspaces[0]?.id ?? null
@@ -350,44 +406,13 @@ function App() {
     return () => {
       active = false
     }
-  }, [userId, user?.is_anonymous])
+  }, [userId, user?.is_anonymous, initialNavigation.workspaceId])
 
   useEffect(() => {
     if (!userId || !activeWorkspaceId || !activeWorkspace) return undefined
 
-    let active = true
-    const loadWorkspaceTasks = async () => {
-      const workspaceId = activeWorkspaceId
-      const [taskResult, memberResult, labelResult] = await Promise.all([
-        fetchTasks(workspaceId),
-        supabase.rpc('get_workspace_members', { target_workspace_id: workspaceId }),
-        supabase
-          .from('workspace_labels')
-          .select('id, name, color, created_at')
-          .eq('workspace_id', workspaceId)
-          .order('name', { ascending: true }),
-      ])
-      if (!active) return
-      const members = memberResult.data ?? []
-      setWorkspaceMembers(members)
-      setTasks(attachWorkspaceMembers(taskResult.data ?? [], members, activeWorkspace.type))
-      setWorkspaceLabels(labelResult.data ?? [])
-      const loadError = taskResult.error
-        ? `Could not load tasks: ${taskResult.error.message}`
-        : memberResult.error
-          ? `Could not load workspace members: ${memberResult.error.message}`
-          : labelResult.error
-            ? `Could not load labels: ${labelResult.error.message}`
-            : ''
-      setError(loadError)
-      setLoading(false)
-    }
-
-    loadWorkspaceTasks()
-    return () => {
-      active = false
-    }
-  }, [userId, activeWorkspaceId, activeWorkspace])
+    void loadWorkspaceData(activeWorkspaceId)
+  }, [userId, activeWorkspaceId, activeWorkspace, loadWorkspaceData])
 
   const workspaceTasks = tasks
 
@@ -609,7 +634,7 @@ function App() {
     setSaving(false)
   }
 
-  const loadTaskComments = async (taskId, workspaceId) => {
+  const loadTaskComments = useCallback(async (taskId, workspaceId) => {
     if (!supabase) return
     const requestId = ++commentsRequestId.current
     try {
@@ -632,7 +657,122 @@ function App() {
     } finally {
       if (requestId === commentsRequestId.current) setCommentsLoading(false)
     }
-  }
+  }, [])
+
+  useEffect(() => {
+    if (!supabase || !userId || !activeWorkspaceId) return undefined
+
+    let active = true
+    let refreshTimer
+    let refreshWorkspaceList = false
+    const workspaceId = activeWorkspaceId
+    const realtimeError = 'Live updates are unavailable. Reload the page to sync the latest changes.'
+    const scheduleRefresh = (includeWorkspaceList = false) => {
+      refreshWorkspaceList = refreshWorkspaceList || includeWorkspaceList
+      window.clearTimeout(refreshTimer)
+      refreshTimer = window.setTimeout(async () => {
+        if (!active) return
+
+        if (refreshWorkspaceList) {
+          refreshWorkspaceList = false
+          const { data, error: workspaceError } = await fetchWorkspaces(userId)
+          if (!active) return
+          if (workspaceError) setError(`Could not refresh workspaces: ${workspaceError.message}`)
+          else {
+            const availableWorkspaces = data ?? []
+            setWorkspaces(availableWorkspaces)
+            if (!availableWorkspaces.some((workspace) => workspace.id === workspaceId)) {
+              const fallbackWorkspaceId = availableWorkspaces.find((workspace) =>
+                workspace.owner_id === userId && workspace.name === 'Personal',
+              )?.id ?? availableWorkspaces[0]?.id ?? null
+              activeWorkspaceIdRef.current = fallbackWorkspaceId
+              setActiveWorkspaceId(fallbackWorkspaceId)
+              setActiveView('board')
+              setQuery('')
+              setLabelFilter('')
+              setTasks([])
+              setWorkspaceMembers([])
+              setWorkspaceLabels([])
+              setComments([])
+              setCommentsLoading(false)
+              commentsRequestId.current += 1
+              setModalOpen(false)
+              setEditingTask(null)
+              setLoading(Boolean(fallbackWorkspaceId))
+            }
+          }
+        }
+
+        await loadWorkspaceData(workspaceId)
+        if (active && modalOpen && editingTask?.id) {
+          await loadTaskComments(editingTask.id, workspaceId)
+        }
+      }, 120)
+    }
+
+    let channel = supabase.channel(`workspace-live:${userId}:${workspaceId}`)
+    const workspaceTables = [
+      'tasks',
+      'task_workspace_assignees',
+      'task_labels',
+      'workspace_labels',
+      'task_comments',
+    ]
+    for (const table of workspaceTables) {
+      channel = channel.on('postgres_changes', {
+        event: '*',
+        schema: 'public',
+        table,
+        filter: `workspace_id=eq.${workspaceId}`,
+      }, () => scheduleRefresh())
+    }
+    channel = channel
+      .on('postgres_changes', {
+        event: '*',
+        schema: 'public',
+        table: 'workspace_members',
+        filter: `workspace_id=eq.${workspaceId}`,
+      }, () => scheduleRefresh())
+      .on('postgres_changes', {
+        event: '*',
+        schema: 'public',
+        table: 'workspace_members',
+        filter: `user_id=eq.${userId}`,
+      }, () => scheduleRefresh(true))
+      .on('postgres_changes', {
+        event: '*',
+        schema: 'public',
+        table: 'workspaces',
+        filter: `id=eq.${workspaceId}`,
+      }, () => scheduleRefresh(true))
+      .on('postgres_changes', {
+        event: '*',
+        schema: 'public',
+        table: 'workspaces',
+        filter: `owner_id=eq.${userId}`,
+      }, () => scheduleRefresh(true))
+      .subscribe((status) => {
+        if (!active) return
+        if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
+          setError(realtimeError)
+        } else if (status === 'SUBSCRIBED') {
+          setError((currentError) => currentError === realtimeError ? '' : currentError)
+        }
+      })
+
+    return () => {
+      active = false
+      window.clearTimeout(refreshTimer)
+      void supabase.removeChannel(channel)
+    }
+  }, [
+    userId,
+    activeWorkspaceId,
+    loadWorkspaceData,
+    loadTaskComments,
+    modalOpen,
+    editingTask?.id,
+  ])
 
   const openEditTask = (task) => {
     setEditingTask(task)

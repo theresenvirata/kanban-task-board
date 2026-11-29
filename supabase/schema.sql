@@ -714,6 +714,44 @@ begin
 end;
 $$;
 
+do $$
+declare
+  target_table text;
+  publication_includes_all boolean;
+begin
+  select puballtables
+    into publication_includes_all
+  from pg_publication
+  where pubname = 'supabase_realtime';
+
+  if not found then
+    raise exception 'The supabase_realtime publication is required for live updates';
+  end if;
+
+  if not publication_includes_all then
+    foreach target_table in array array[
+      'workspaces',
+      'workspace_members',
+      'tasks',
+      'workspace_labels',
+      'task_labels',
+      'task_comments',
+      'task_workspace_assignees'
+    ] loop
+      if not exists (
+        select 1
+        from pg_publication_tables
+        where pubname = 'supabase_realtime'
+          and schemaname = 'public'
+          and tablename = target_table
+      ) then
+        execute format('alter publication supabase_realtime add table public.%I', target_table);
+      end if;
+    end loop;
+  end if;
+end;
+$$;
+
 grant select, insert, delete
   on table public.workspace_invitations
   to service_role;

@@ -106,6 +106,8 @@ Deno.serve(async (request) => {
       return respond(409, { error: 'Use the email address of a registered app account.' })
     }
 
+    const existingUserId = existingUser.user_id
+
     if (!existingUser.email_confirmed_at) {
       const { error: saveInviteError } = await adminClient
         .from('workspace_invitations')
@@ -118,7 +120,7 @@ Deno.serve(async (request) => {
       .from('workspace_members')
       .select('user_id')
       .eq('workspace_id', workspace.id)
-      .eq('user_id', existingUser.id)
+      .eq('user_id', existingUserId)
       .maybeSingle()
     if (existingMembershipError) {
       return respond(500, { error: `Could not check workspace membership: ${existingMembershipError.message}` })
@@ -127,7 +129,7 @@ Deno.serve(async (request) => {
 
     const { error: addMemberError } = await adminClient
       .from('workspace_members')
-      .insert({ workspace_id: workspace.id, user_id: existingUser.id, role: 'member' })
+      .insert({ workspace_id: workspace.id, user_id: existingUserId, role: 'member' })
     if (addMemberError) return respond(500, { error: `Could not add the account to this workspace: ${addMemberError.message}` })
     return respond(200, { status: 'added', email })
   }

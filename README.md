@@ -37,6 +37,9 @@ Security (RLS) restricts access to authorized workspace members.
   **Board** shows the tasks in the active workspace.
 - See due-date urgency on task cards, including due soon, due today, and
   overdue indicators.
+- The selected workspace and Board/My Tasks view are restored after a refresh.
+- Task, tag, assignment, comment, and membership changes sync live across
+  connected sessions without reloading.
 
 ## Collaboration and task details
 
@@ -77,9 +80,9 @@ reach the invitation service, check that the function is deployed to the same
 Supabase project configured in `.env.local`, then inspect its logs and the
 browser network error. The canonical database setup is
 [`supabase/schema.sql`](./supabase/schema.sql). It includes the invitation
-service-role permissions and database guards that prevent task assignees in
-private workspaces. Apply this schema in the Supabase SQL Editor when setting
-up the project.
+service-role permissions, private-workspace assignment guards, and Supabase
+Realtime publication setup. Apply this schema in the Supabase SQL Editor when
+setting up the project or enabling live updates on an existing database.
 
 Tags can be created, renamed, recolored, and removed from **Manage tags**.
 The tag manager shows how many tasks use each tag; deleting a tag also removes

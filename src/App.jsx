@@ -969,7 +969,7 @@ function App() {
         {!isSupabaseConfigured && (
           <section className="notice setup-notice">
             <span className="notice-icon"><Icon name="cloud" size={18} /></span>
-            <div><strong>Connect your Supabase project</strong><p>Add your project URL and publishable key to <code>.env.local</code>, then apply the Supabase workspace and feature migrations.</p></div>
+            <div><strong>Connect your Supabase project</strong><p>Set <code>VITE_SUPABASE_URL</code> and <code>VITE_SUPABASE_PUBLISHABLE_KEY</code> in your deployment's build variables. For local development, set them in <code>.env.local</code> and restart the dev server.</p></div>
           </section>
         )}
 

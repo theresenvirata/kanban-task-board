@@ -10,7 +10,15 @@ const columns = [
 ]
 
 const priorities = ['low', 'normal', 'high']
-const emptyTask = { title: '', description: '', status: 'todo', priority: 'normal', due_date: '' }
+const emptyTask = {
+  title: '',
+  description: '',
+  status: 'todo',
+  priority: 'normal',
+  due_date: '',
+  assigneeIds: [],
+  labelIds: [],
+}
 
 const iconPaths = {
   board: <><rect x="3" y="3" width="7" height="8" rx="1.5" /><rect x="14" y="3" width="7" height="5" rx="1.5" /><rect x="14" y="12" width="7" height="9" rx="1.5" /><rect x="3" y="15" width="7" height="6" rx="1.5" /></>,
@@ -57,12 +65,102 @@ function formatDueDate(value) {
   return new Intl.DateTimeFormat('en', { month: 'short', day: 'numeric' }).format(date)
 }
 
-function fetchTasks(userId, workspaceId) {
-  return supabase
+function getDueDateUrgency(value, status) {
+  if (!value || status === 'done') return null
+  const [year, month, day] = value.split('-').map(Number)
+  const dueDate = new Date(year, month - 1, day)
+  const today = new Date()
+  today.setHours(0, 0, 0, 0)
+  const daysUntilDue = Math.round((dueDate - today) / 86400000)
+  if (daysUntilDue < 0) return { className: 'overdue', label: 'Overdue' }
+  if (daysUntilDue === 0) return { className: 'due-today', label: 'Due today' }
+  if (daysUntilDue <= 2) {
+    return { className: 'due-soon', label: daysUntilDue === 1 ? 'Due tomorrow' : 'Due in 2 days' }
+  }
+  return { className: '', label: formatDueDate(value) }
+}
+
+async function fetchTasks(workspaceId) {
+  const { data: taskRows, error: taskError } = await supabase
     .from('tasks')
-    .select('id, title, description, status, priority, due_date, assignee_id, created_at, user_id')
+    .select('id, title, description, status, priority, due_date, created_at, user_id')
     .eq('workspace_id', workspaceId)
     .order('created_at', { ascending: false })
+  if (taskError) return { data: null, error: taskError }
+  if (!taskRows?.length) return { data: [], error: null }
+
+  const taskIds = taskRows.map((task) => task.id)
+  const [assigneeResult, labelResult] = await Promise.all([
+    supabase
+      .from('task_workspace_assignees')
+      .select('task_id, assignee_id')
+      .in('task_id', taskIds),
+    supabase
+      .from('task_labels')
+      .select('task_id, label:workspace_labels(id, name, color)')
+      .in('task_id', taskIds),
+  ])
+  if (assigneeResult.error) return { data: null, error: assigneeResult.error }
+  if (labelResult.error) return { data: null, error: labelResult.error }
+
+  const assigneesByTask = new Map()
+  for (const row of assigneeResult.data ?? []) {
+    if (!assigneesByTask.has(row.task_id)) assigneesByTask.set(row.task_id, [])
+    assigneesByTask.get(row.task_id).push(row.assignee_id)
+  }
+  const labelsByTask = new Map()
+  for (const row of labelResult.data ?? []) {
+    if (!labelsByTask.has(row.task_id)) labelsByTask.set(row.task_id, [])
+    if (row.label) labelsByTask.get(row.task_id).push(row.label)
+  }
+
+  return {
+    data: taskRows.map((task) => ({
+      ...task,
+      assigneeIds: assigneesByTask.get(task.id) ?? [],
+      labels: labelsByTask.get(task.id) ?? [],
+    })),
+    error: null,
+  }
+}
+
+function attachWorkspaceMembers(tasks, workspaceMembers) {
+  const memberById = new Map(workspaceMembers.map((member) => [member.user_id, member]))
+  return tasks.map((task) => {
+    const assigneeIds = new Set([task.user_id, ...(task.assigneeIds ?? [])])
+    return {
+      ...task,
+      assignees: [...assigneeIds].map((id) => memberById.get(id)).filter(Boolean),
+    }
+  })
+}
+
+async function syncTaskLinks(taskId, workspaceId, assigneeIds, labelIds) {
+  const links = [
+    { table: 'task_workspace_assignees', foreignKey: 'assignee_id', values: assigneeIds },
+    { table: 'task_labels', foreignKey: 'label_id', values: labelIds },
+  ]
+
+  for (const link of links) {
+    const { error: deleteError } = await supabase
+      .from(link.table)
+      .delete()
+      .eq('task_id', taskId)
+    if (deleteError) return deleteError
+
+    if (link.values.length) {
+      const { error: insertError } = await supabase
+        .from(link.table)
+        .insert(link.values.map((id) => ({
+          task_id: taskId,
+          [link.foreignKey]: id,
+          workspace_id: workspaceId,
+        })))
+      if (insertError) return insertError
+    }
+  }
+
+  return null
 }
 
 async function fetchWorkspaces(userId) {
@@ -76,13 +174,16 @@ async function fetchWorkspaces(userId) {
 
   return supabase
     .from('workspaces')
-    .select('id, name, type, owner_id, created_at, invite_code')
+    .select('id, name, type, owner_id, created_at')
     .order('created_at', { ascending: true })
 }
 
 function App() {
   const [user, setUser] = useState(null)
   const [tasks, setTasks] = useState([])
+  const [workspaceMembers, setWorkspaceMembers] = useState([])
+  const [workspaceLabels, setWorkspaceLabels] = useState([])
+  const [labelFilter, setLabelFilter] = useState('')
   const [workspaces, setWorkspaces] = useState([])
   const [activeWorkspaceId, setActiveWorkspaceId] = useState(null)
   const [activeView, setActiveView] = useState('board')
@@ -94,17 +195,24 @@ function App() {
   const [workspaceModalOpen, setWorkspaceModalOpen] = useState(false)
   const [workspaceMenuOpen, setWorkspaceMenuOpen] = useState(false)
   const [workspaceDraft, setWorkspaceDraft] = useState({ name: '', type: 'personal' })
-  const [joinWorkspaceModalOpen, setJoinWorkspaceModalOpen] = useState(false)
-  const [inviteCodeDraft, setInviteCodeDraft] = useState('')
-  const [inviteCopied, setInviteCopied] = useState(false)
+  const [inviteEmail, setInviteEmail] = useState('')
+  const [inviteMessage, setInviteMessage] = useState('')
   const [accountOpen, setAccountOpen] = useState(false)
   const [accountMessage, setAccountMessage] = useState('')
+  const [teamModalOpen, setTeamModalOpen] = useState(false)
+  const [labelsModalOpen, setLabelsModalOpen] = useState(false)
+  const [memberSearch, setMemberSearch] = useState('')
+  const [labelDraft, setLabelDraft] = useState({ name: '', color: '#738f79' })
+  const [comments, setComments] = useState([])
+  const [commentsLoading, setCommentsLoading] = useState(false)
+  const [commentDraft, setCommentDraft] = useState('')
   const [editingTask, setEditingTask] = useState(null)
   const [taskDraft, setTaskDraft] = useState(emptyTask)
   const [saving, setSaving] = useState(false)
   const [draggedTaskId, setDraggedTaskId] = useState(null)
   const lastAuthUserId = useRef(null)
   const activeWorkspaceIdRef = useRef(null)
+  const commentsRequestId = useRef(0)
   const userId = user?.id
   const activeWorkspace = workspaces.find((workspace) => workspace.id === activeWorkspaceId) ?? null
   const profileName = user?.is_anonymous
@@ -116,17 +224,17 @@ function App() {
   const loadTasks = useCallback(async () => {
     if (!supabase || !userId || !activeWorkspaceId) return
     const workspaceId = activeWorkspaceId
-    const { data, error: taskError } = await fetchTasks(userId, workspaceId)
+    const { data, error: taskError } = await fetchTasks(workspaceId)
     if (lastAuthUserId.current !== userId || activeWorkspaceIdRef.current !== workspaceId) return
 
     if (taskError) {
       setError(taskError.message)
     } else {
-      setTasks(data ?? [])
+      setTasks(attachWorkspaceMembers(data ?? [], workspaceMembers))
       setError('')
     }
     setLoading(false)
-  }, [userId, activeWorkspaceId])
+  }, [userId, activeWorkspaceId, workspaceMembers])
 
   useEffect(() => {
     if (!supabase) return undefined
@@ -139,6 +247,12 @@ function App() {
         lastAuthUserId.current = nextUser?.id ?? null
         activeWorkspaceIdRef.current = null
         setTasks([])
+        setWorkspaceMembers([])
+        setWorkspaceLabels([])
+        setLabelFilter('')
+        setComments([])
+        setCommentsLoading(false)
+        commentsRequestId.current += 1
         setWorkspaces([])
         setActiveWorkspaceId(null)
         setQuery('')
@@ -171,14 +285,20 @@ function App() {
     if (!userId) return undefined
 
     let active = true
+    const isAnonymous = user?.is_anonymous
     const loadUserWorkspaces = async () => {
+      let invitationError = ''
+      if (!isAnonymous) {
+        const { error: acceptError } = await supabase.rpc('accept_workspace_invitations')
+        if (acceptError) invitationError = `Could not accept workspace invitations: ${acceptError.message}`
+      }
       const { data, error: workspaceError } = await fetchWorkspaces(userId)
       if (!active) return
       if (workspaceError) {
         const missingTable = workspaceError.message.includes("public.workspaces")
           && workspaceError.message.includes('schema cache')
         setError(missingTable
-          ? 'The workspaces table is missing. Run the updated supabase/schema.sql in Supabase, then reload the app.'
+          ? 'The workspace tables are missing. Run supabase/schema.sql in Supabase, then reload the app.'
           : `Could not load workspaces: ${workspaceError.message}`)
         setLoading(false)
       } else {
@@ -192,7 +312,7 @@ function App() {
           )?.id ?? availableWorkspaces[0]?.id ?? null
         activeWorkspaceIdRef.current = nextWorkspaceId
         setActiveWorkspaceId(nextWorkspaceId)
-        setError('')
+        setError(invitationError)
       }
     }
 
@@ -200,7 +320,7 @@ function App() {
     return () => {
       active = false
     }
-  }, [userId])
+  }, [userId, user?.is_anonymous])
 
   useEffect(() => {
     if (!userId || !activeWorkspaceId || !activeWorkspace) return undefined
@@ -208,14 +328,28 @@ function App() {
     let active = true
     const loadWorkspaceTasks = async () => {
       const workspaceId = activeWorkspaceId
-      const { data, error: taskError } = await fetchTasks(userId, workspaceId)
+      const [taskResult, memberResult, labelResult] = await Promise.all([
+        fetchTasks(workspaceId),
+        supabase.rpc('get_workspace_members', { target_workspace_id: workspaceId }),
+        supabase
+          .from('workspace_labels')
+          .select('id, name, color, created_at')
+          .eq('workspace_id', workspaceId)
+          .order('name', { ascending: true }),
+      ])
       if (!active) return
-      if (taskError) {
-        setError(`Could not load tasks: ${taskError.message}`)
-      } else {
-        setTasks(data ?? [])
-        setError('')
-      }
+      const members = memberResult.data ?? []
+      setWorkspaceMembers(members)
+      setTasks(attachWorkspaceMembers(taskResult.data ?? [], members))
+      setWorkspaceLabels(labelResult.data ?? [])
+      const loadError = taskResult.error
+        ? `Could not load tasks: ${taskResult.error.message}`
+        : memberResult.error
+          ? `Could not load workspace members: ${memberResult.error.message}`
+          : labelResult.error
+            ? `Could not load labels: ${labelResult.error.message}`
+            : ''
+      setError(loadError)
       setLoading(false)
     }
 
@@ -228,9 +362,7 @@ function App() {
   const workspaceTasks = tasks
 
   const myTasks = useMemo(
-    () => workspaceTasks.filter((task) =>
-      task.assignee_id === user?.id || (!task.assignee_id && task.user_id === user?.id),
-    ),
+    () => workspaceTasks.filter((task) => task.assignees?.some((member) => member.user_id === user?.id)),
     [user, workspaceTasks],
   )
 
@@ -241,24 +373,46 @@ function App() {
 
   const filteredTasks = useMemo(() => {
     const normalizedQuery = query.trim().toLowerCase()
-    if (!normalizedQuery) return viewTasks
     return viewTasks.filter((task) =>
-      `${task.title} ${task.description ?? ''}`.toLowerCase().includes(normalizedQuery),
+      (!normalizedQuery
+        || `${task.title} ${task.description ?? ''}`.toLowerCase().includes(normalizedQuery))
+      && (!labelFilter || task.labels?.some((label) => label.id === labelFilter)),
     )
-  }, [query, viewTasks])
+  }, [query, labelFilter, viewTasks])
+
+  const taskCreatorId = editingTask?.user_id ?? userId
+  const taskMemberChoices = useMemo(() => {
+    if (!userId || workspaceMembers.some((member) => member.user_id === userId)) return workspaceMembers
+    return [{ user_id: userId, name: profileName || 'You' }, ...workspaceMembers]
+  }, [workspaceMembers, userId, profileName])
+  const matchingTaskMembers = taskMemberChoices.filter((member) =>
+    member.user_id === taskCreatorId
+    || member.name.toLowerCase().includes(memberSearch.trim().toLowerCase()),
+  )
 
   const openNewTask = (status = 'todo') => {
+    commentsRequestId.current += 1
     setEditingTask(null)
-    setTaskDraft({ ...emptyTask, status })
+    setTaskDraft({ ...emptyTask, status, assigneeIds: userId ? [userId] : [] })
+    setMemberSearch('')
+    setComments([])
+    setCommentsLoading(false)
+    setCommentDraft('')
     setModalOpen(true)
   }
 
   const selectWorkspace = (workspaceId) => {
+    commentsRequestId.current += 1
     activeWorkspaceIdRef.current = workspaceId
     setActiveWorkspaceId(workspaceId)
     setActiveView('board')
     setQuery('')
+    setLabelFilter('')
     setTasks([])
+    setWorkspaceMembers([])
+    setWorkspaceLabels([])
+    setComments([])
+    setCommentsLoading(false)
     setLoading(true)
     setWorkspaceMenuOpen(false)
   }
@@ -270,11 +424,17 @@ function App() {
     setWorkspaceModalOpen(true)
   }
 
-  const openJoinWorkspaceModal = () => {
-    setWorkspaceMenuOpen(false)
-    setInviteCodeDraft('')
+  const openTeamManager = () => {
+    setInviteEmail('')
+    setInviteMessage('')
     setError('')
-    setJoinWorkspaceModalOpen(true)
+    setTeamModalOpen(true)
+  }
+
+  const openLabelsManager = () => {
+    setLabelDraft({ name: '', color: '#738f79' })
+    setError('')
+    setLabelsModalOpen(true)
   }
 
   const createWorkspace = async (event) => {
@@ -288,7 +448,7 @@ function App() {
     const { data, error: createError } = await supabase
       .from('workspaces')
       .insert({ name, type: workspaceDraft.type, owner_id: user.id })
-      .select('id, name, type, owner_id, created_at, invite_code')
+      .select('id, name, type, owner_id, created_at')
       .single()
 
     if (createError) {
@@ -310,50 +470,108 @@ function App() {
     setSaving(false)
   }
 
-  const joinWorkspace = async (event) => {
+  const inviteWorkspaceMember = async (event) => {
     event.preventDefault()
-    if (!supabase || !user || !inviteCodeDraft.trim()) return
-
+    const email = inviteEmail.trim()
+    if (!supabase || !activeWorkspaceId || !email || activeWorkspace?.type !== 'work') return
     setSaving(true)
     setError('')
-    const { data, error: joinError } = await supabase.rpc('join_workspace_by_invite', {
-      invite_token: inviteCodeDraft.trim(),
-    })
+    setInviteMessage('')
+    const { data, error: inviteError } = await supabase.functions.invoke(
+      'invite-workspace-member',
+      { body: { workspaceId: activeWorkspaceId, email } },
+    )
 
-    if (joinError) {
-      setError(`Could not join workspace: ${joinError.message}`)
-      setSaving(false)
-      return
+    if (inviteError) {
+      setError(`Could not invite ${email}: ${inviteError.message}`)
+    } else {
+      const messages = {
+        added: `Added ${email} to this workspace.`,
+        already_member: `${email} is already a member of this workspace.`,
+        invited: `A sign-up invitation was sent to ${email}. They will appear after accepting it.`,
+        pending_confirmation: `${email} must confirm their account and sign in before joining this workspace.`,
+        pending: `An invitation is already pending for ${email}.`,
+      }
+      setInviteMessage(messages[data?.status] ?? `Invitation sent to ${email}.`)
+      setInviteEmail('')
+      if (data?.status === 'added') {
+        const { data: members, error: membersError } = await supabase.rpc(
+          'get_workspace_members',
+          { target_workspace_id: activeWorkspaceId },
+        )
+        if (membersError) setError(`Member added, but the list could not be refreshed: ${membersError.message}`)
+        else setWorkspaceMembers(members ?? [])
+      }
     }
-
-    const joinedWorkspace = data?.[0]
-    if (!joinedWorkspace) {
-      setError('The invite code did not return a workspace. Check the code and try again.')
-      setSaving(false)
-      return
-    }
-
-    setWorkspaces((current) => current.some((workspace) => workspace.id === joinedWorkspace.id)
-      ? current
-      : [...current, joinedWorkspace])
-    setJoinWorkspaceModalOpen(false)
-    setActiveWorkspaceId(joinedWorkspace.id)
-    activeWorkspaceIdRef.current = joinedWorkspace.id
-    setActiveView('board')
-    setQuery('')
-    setTasks([])
-    setLoading(true)
     setSaving(false)
   }
 
-  const copyInviteCode = async () => {
-    if (!activeWorkspace?.invite_code) return
+  const createWorkspaceLabel = async (event) => {
+    event.preventDefault()
+    if (!supabase || !user || !activeWorkspaceId || !labelDraft.name.trim()) return
+    setSaving(true)
+    setError('')
+    const { data, error: createError } = await supabase
+      .from('workspace_labels')
+      .insert({
+        workspace_id: activeWorkspaceId,
+        name: labelDraft.name.trim(),
+        color: labelDraft.color,
+      })
+      .select('id, name, color, created_at')
+      .single()
+
+    if (createError) {
+      setError(`Could not create label: ${createError.message}`)
+    } else {
+      setWorkspaceLabels((current) => [...current, data].sort((a, b) => a.name.localeCompare(b.name)))
+      setLabelDraft({ name: '', color: '#738f79' })
+    }
+    setSaving(false)
+  }
+
+  const deleteWorkspaceLabel = async (labelId) => {
+    if (!supabase || !activeWorkspaceId) return
+    setSaving(true)
+    setError('')
+    const { error: deleteError } = await supabase
+      .from('workspace_labels')
+      .delete()
+      .eq('id', labelId)
+      .eq('workspace_id', activeWorkspaceId)
+
+    if (deleteError) {
+      setError(`Could not remove label: ${deleteError.message}`)
+    } else {
+      setWorkspaceLabels((current) => current.filter((label) => label.id !== labelId))
+      if (labelFilter === labelId) setLabelFilter('')
+      await loadTasks()
+    }
+    setSaving(false)
+  }
+
+  const loadTaskComments = async (taskId, workspaceId) => {
+    if (!supabase) return
+    const requestId = ++commentsRequestId.current
     try {
-      await navigator.clipboard.writeText(activeWorkspace.invite_code)
-      setInviteCopied(true)
-      window.setTimeout(() => setInviteCopied(false), 1800)
-    } catch (copyError) {
-      setError(`Could not copy invite code: ${copyError.message}`)
+      const { data, error: commentsError } = await supabase
+        .from('task_comments')
+        .select('id, user_id, author_name, body, created_at')
+        .eq('task_id', taskId)
+        .eq('workspace_id', workspaceId)
+        .order('created_at', { ascending: true })
+      if (requestId !== commentsRequestId.current) return
+      if (commentsError) {
+        setError(`Could not load comments: ${commentsError.message}`)
+      } else {
+        setComments(data ?? [])
+      }
+    } catch (commentsError) {
+      if (requestId === commentsRequestId.current) {
+        setError(`Could not load comments: ${commentsError.message}`)
+      }
+    } finally {
+      if (requestId === commentsRequestId.current) setCommentsLoading(false)
     }
   }
 
@@ -365,8 +583,15 @@ function App() {
       status: task.status,
       priority: task.priority ?? 'normal',
       due_date: task.due_date ?? '',
+      assigneeIds: (task.assignees ?? []).map((member) => member.user_id),
+      labelIds: (task.labels ?? []).map((label) => label.id),
     })
+    setMemberSearch('')
+    setComments([])
+    setCommentsLoading(true)
+    setCommentDraft('')
     setModalOpen(true)
+    void loadTaskComments(task.id, activeWorkspaceId)
   }
 
   const saveTask = async (event) => {
@@ -391,12 +616,42 @@ function App() {
       due_date: taskDraft.due_date || null,
       workspace_id: activeWorkspaceId,
     }
-    const result = editingTask
-      ? await supabase.from('tasks').update(taskData).eq('id', editingTask.id).eq('workspace_id', activeWorkspaceId)
-      : await supabase.from('tasks').insert({ ...taskData, user_id: user.id })
+    let taskId = editingTask?.id
+    if (editingTask) {
+      const { error: updateError } = await supabase
+        .from('tasks')
+        .update(taskData)
+        .eq('id', editingTask.id)
+        .eq('workspace_id', activeWorkspaceId)
+      if (updateError) {
+        setError(`Could not save task: ${updateError.message}`)
+        setSaving(false)
+        return
+      }
+    } else {
+      const { data, error: insertError } = await supabase
+        .from('tasks')
+        .insert({ ...taskData, user_id: user.id })
+        .select('id')
+        .single()
+      if (insertError) {
+        setError(`Could not save task: ${insertError.message}`)
+        setSaving(false)
+        return
+      }
+      taskId = data.id
+      setEditingTask({ id: taskId, ...taskData })
+    }
 
-    if (result.error) {
-      setError(`Could not save task: ${result.error.message}`)
+    const linkError = await syncTaskLinks(
+      taskId,
+      activeWorkspaceId,
+      taskDraft.assigneeIds.filter((assigneeId) => assigneeId !== (editingTask?.user_id ?? user.id)),
+      taskDraft.labelIds,
+    )
+    if (linkError) {
+      await loadTasks()
+      setError(`Task saved, but assignments or labels could not be updated: ${linkError.message}`)
       setSaving(false)
       return
     }
@@ -404,6 +659,32 @@ function App() {
     setModalOpen(false)
     setSaving(false)
     await loadTasks()
+  }
+
+  const addComment = async () => {
+    const body = commentDraft.trim()
+    if (!supabase || !user || !editingTask || !body) return
+    setSaving(true)
+    setError('')
+    const { data, error: insertError } = await supabase
+      .from('task_comments')
+      .insert({
+        task_id: editingTask.id,
+        workspace_id: activeWorkspaceId,
+        user_id: user.id,
+        author_name: profileName || user.email || 'Workspace member',
+        body,
+      })
+      .select('id, user_id, author_name, body, created_at')
+      .single()
+
+    if (insertError) {
+      setError(`Could not add comment: ${insertError.message}`)
+    } else {
+      setComments((current) => [...current, data])
+      setCommentDraft('')
+    }
+    setSaving(false)
   }
 
   const deleteTask = async () => {
@@ -491,16 +772,57 @@ function App() {
     setError('')
     setAccountMessage('')
 
-    const { data, error: profileError } = await supabase.auth.updateUser({
-      data: { first_name: firstName, last_name: lastName },
-    })
-    if (profileError) {
-      setError(`Could not save your name: ${profileError.message}`)
-    } else {
+    try {
+      const { data: { session }, error: sessionError } = await supabase.auth.getSession()
+      if (sessionError) {
+        setError(`Could not verify your sign-in session: ${sessionError.message}`)
+        return
+      }
+
+      if (!session) {
+        setUser(null)
+        setError('Your sign-in session has expired. Sign in again to save your name.')
+        return
+      }
+      if (session.user.id !== user.id) {
+        setUser(session.user)
+        setError('Your active account changed. Reopen your profile and try again.')
+        return
+      }
+
+      const { data, error: profileError } = await supabase.auth.updateUser({
+        data: { first_name: firstName, last_name: lastName },
+      })
+      if (profileError) {
+        if (profileError.name === 'AuthSessionMissingError') {
+          const { data: { session: currentSession }, error: sessionLookupError } = await supabase.auth.getSession()
+          if (!sessionLookupError) setUser(currentSession?.user ?? null)
+          setError(sessionLookupError
+            ? `Could not save your name: ${profileError.message}. Could not verify the current session: ${sessionLookupError.message}`
+            : currentSession
+              ? `Could not save your name: ${profileError.message}`
+              : 'Your sign-in session has expired. Sign in again to save your name.')
+        } else {
+          setError(`Could not save your name: ${profileError.message}`)
+        }
+        return
+      }
+
       setUser(data.user)
+      if (activeWorkspaceId) {
+        const { data: members, error: membersError } = await supabase.rpc(
+          'get_workspace_members',
+          { target_workspace_id: activeWorkspaceId },
+        )
+        if (membersError) setError(`Name saved, but workspace members could not be refreshed: ${membersError.message}`)
+        else setWorkspaceMembers(members ?? [])
+      }
       setAccountMessage('Your name has been saved.')
+    } catch (saveError) {
+      setError(`Could not save your name: ${saveError.message}`)
+    } finally {
+      setSaving(false)
     }
-    setSaving(false)
   }
 
   const signOut = async () => {
@@ -548,9 +870,6 @@ function App() {
           onToggle={() => setWorkspaceMenuOpen((open) => !open)}
           onSelect={selectWorkspace}
           onCreate={openWorkspaceModal}
-          onJoin={openJoinWorkspaceModal}
-          onCopyInvite={copyInviteCode}
-          inviteCopied={inviteCopied}
         />
 
         <nav className="side-nav" aria-label="Main navigation">
@@ -587,9 +906,6 @@ function App() {
               onToggle={() => setWorkspaceMenuOpen((open) => !open)}
               onSelect={selectWorkspace}
               onCreate={openWorkspaceModal}
-              onJoin={openJoinWorkspaceModal}
-              onCopyInvite={copyInviteCode}
-              inviteCopied={inviteCopied}
             />
             <div className="breadcrumb"><span>{activeWorkspace?.name ?? 'Workspace'}</span><span className="breadcrumb-slash">/</span><strong>{activeView === 'my_tasks' ? 'My Tasks' : 'Board'}</strong></div>
           </div>
@@ -615,7 +931,7 @@ function App() {
         {!isSupabaseConfigured && (
           <section className="notice setup-notice">
             <span className="notice-icon"><Icon name="cloud" size={18} /></span>
-            <div><strong>Connect your Supabase project</strong><p>Add your project URL and publishable key to <code>.env.local</code>, then run the SQL setup in <code>supabase/schema.sql</code>.</p></div>
+            <div><strong>Connect your Supabase project</strong><p>Add your project URL and publishable key to <code>.env.local</code>, then apply the Supabase workspace and feature migrations.</p></div>
           </section>
         )}
 
@@ -634,6 +950,35 @@ function App() {
             <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Find a task..." aria-label="Find a task" />
             {query && <button type="button" onClick={() => setQuery('')} aria-label="Clear search"><Icon name="close" size={15} /></button>}
           </label>
+        </div>
+
+        <div className="board-context-row">
+          {activeWorkspace?.type === 'work' ? (
+            <div className="team-overview">
+              <span className="context-label">WORKSPACE MEMBERS</span>
+              <div className="team-avatar-list">
+                {workspaceMembers.slice(0, 6).map((member) => (
+                  <MemberAvatar key={member.user_id} member={member} />
+                ))}
+                {workspaceMembers.length > 6 && <span className="team-overflow">+{workspaceMembers.length - 6}</span>}
+              </div>
+              <button className="quiet-button" type="button" onClick={openTeamManager}>Invite members</button>
+            </div>
+          ) : (
+            <div className="private-workspace-note">
+              <Icon name="lock" size={14} /> Private workspace · only you can access it
+            </div>
+          )}
+          <div className="label-filter-tools">
+            <label className="label-filter">
+              <span className="context-label">LABEL</span>
+              <select value={labelFilter} onChange={(event) => setLabelFilter(event.target.value)} aria-label="Filter tasks by label">
+                <option value="">All labels</option>
+                {workspaceLabels.map((label) => <option value={label.id} key={label.id}>{label.name}</option>)}
+              </select>
+            </label>
+            <button className="quiet-button" type="button" onClick={openLabelsManager}>Manage labels</button>
+          </div>
         </div>
 
         <section className="board-columns" aria-label="Task board">
@@ -674,12 +1019,33 @@ function App() {
                       </div>
                       <h3>{task.title}</h3>
                       {task.description && <p className="task-description">{task.description}</p>}
+                      {!!task.labels?.length && (
+                        <div className="task-label-list">
+                          {task.labels.map((label) => (
+                            <span
+                              className="task-label"
+                              key={label.id}
+                              style={{ '--label-color': label.color }}
+                            >
+                              {label.name}
+                            </span>
+                          ))}
+                        </div>
+                      )}
                       <div className="task-card-footer">
                         {task.due_date ? (
-                          <span className={`due-date ${task.due_date < new Date().toISOString().slice(0, 10) && task.status !== 'done' ? 'overdue' : ''}`}>
-                            <Icon name="calendar" size={14} /> {formatDueDate(task.due_date)}
+                          <span className={`due-date ${getDueDateUrgency(task.due_date, task.status)?.className ?? ''}`}>
+                            <Icon name="calendar" size={14} /> {getDueDateUrgency(task.due_date, task.status)?.label ?? formatDueDate(task.due_date)}
                           </span>
                         ) : <span className="task-created">{new Date(task.created_at).toLocaleDateString('en', { month: 'short', day: 'numeric' })}</span>}
+                        {!!task.assignees?.length && (
+                          <div className="task-assignee-avatars" aria-label={`Assigned to ${task.assignees.map((member) => member.name).join(', ')}`}>
+                            {task.assignees.slice(0, 4).map((member) => (
+                              <MemberAvatar key={member.user_id} member={member} small />
+                            ))}
+                            {task.assignees.length > 4 && <span className="assignee-overflow">+{task.assignees.length - 4}</span>}
+                          </div>
+                        )}
                         <span className="task-owner" aria-label={task.user_id === user?.id ? 'Created by you' : 'Created by a workspace member'}>{task.user_id === user?.id ? user?.email?.slice(0, 1).toUpperCase() ?? 'G' : 'M'}</span>
                       </div>
                     </article>
@@ -703,7 +1069,7 @@ function App() {
 
       {modalOpen && (
         <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) setModalOpen(false) }}>
-          <form className="task-modal" onSubmit={saveTask}>
+          <form className={`task-modal ${editingTask ? 'task-detail-modal' : ''}`} onSubmit={saveTask}>
             <div className="modal-heading">
               <div><span className="modal-kicker">{editingTask ? 'TASK DETAILS' : 'A NEW THING'}</span><h2>{editingTask ? 'Edit task' : 'Create a task'}</h2></div>
               <button className="icon-button" type="button" aria-label="Close dialog" onClick={() => setModalOpen(false)}><Icon name="close" /></button>
@@ -715,6 +1081,106 @@ function App() {
               <label className="form-field"><span>Priority</span><select value={taskDraft.priority} onChange={(event) => setTaskDraft({ ...taskDraft, priority: event.target.value })}>{priorities.map((priority) => <option value={priority} key={priority}>{priority[0].toUpperCase() + priority.slice(1)}</option>)}</select></label>
             </div>
             <label className="form-field due-field"><span>Due date <small>Optional</small></span><input type="date" value={taskDraft.due_date} onChange={(event) => setTaskDraft({ ...taskDraft, due_date: event.target.value })} /></label>
+            <section className="task-detail-section">
+              <div className="task-section-heading">
+                <strong>Assignees</strong>
+                {activeWorkspace?.type === 'work' && (
+                  <button className="inline-manage" type="button" onClick={openTeamManager}>Invite members</button>
+                )}
+              </div>
+              <label className="form-field member-search-field">
+                <span>Search workspace members by name</span>
+                <input
+                  type="search"
+                  value={memberSearch}
+                  onChange={(event) => setMemberSearch(event.target.value)}
+                  placeholder="Search members..."
+                  aria-label="Search workspace members by name"
+                />
+              </label>
+              {matchingTaskMembers.length ? (
+                <div className="selection-grid">
+                  {matchingTaskMembers.map((member) => (
+                    <label className={`selection-option ${member.user_id === taskCreatorId ? 'selection-option-fixed' : ''}`} key={member.user_id}>
+                      <input
+                        type="checkbox"
+                        checked={member.user_id === taskCreatorId || taskDraft.assigneeIds.includes(member.user_id)}
+                        disabled={member.user_id === taskCreatorId}
+                        onChange={(event) => setTaskDraft((current) => ({
+                          ...current,
+                          assigneeIds: event.target.checked
+                            ? [...new Set([...current.assigneeIds, member.user_id])]
+                            : current.assigneeIds.filter((id) => id !== member.user_id),
+                        }))}
+                      />
+                      <MemberAvatar member={member} small />
+                      <span>{member.name}{member.user_id === taskCreatorId ? ' · creator' : ''}</span>
+                    </label>
+                  ))}
+                </div>
+              ) : <p className="selection-empty">No workspace members match that name.</p>}
+            </section>
+            <section className="task-detail-section">
+              <div className="task-section-heading">
+                <strong>Labels</strong>
+                <button className="inline-manage" type="button" onClick={openLabelsManager}>Manage labels</button>
+              </div>
+              {workspaceLabels.length ? (
+                <div className="selection-grid">
+                  {workspaceLabels.map((label) => (
+                    <label className="selection-option" key={label.id}>
+                      <input
+                        type="checkbox"
+                        checked={taskDraft.labelIds.includes(label.id)}
+                        onChange={(event) => setTaskDraft((current) => ({
+                          ...current,
+                          labelIds: event.target.checked
+                            ? [...current.labelIds, label.id]
+                            : current.labelIds.filter((id) => id !== label.id),
+                        }))}
+                      />
+                      <span className="label-swatch" style={{ backgroundColor: label.color }} />
+                      <span>{label.name}</span>
+                    </label>
+                  ))}
+                </div>
+              ) : <p className="selection-empty">Create labels to organize this task.</p>}
+            </section>
+            {editingTask && (
+              <section className="comments-section">
+                <div className="task-section-heading">
+                  <strong>Comments</strong>
+                  <span>{comments.length}</span>
+                </div>
+                <div className="comment-list" aria-live="polite">
+                  {commentsLoading ? <p className="selection-empty">Loading comments…</p> : comments.length ? (
+                    comments.map((comment) => (
+                      <article className="comment-item" key={comment.id}>
+                        <div className="comment-meta">
+                          <strong>{comment.author_name}</strong>
+                          <time dateTime={comment.created_at}>{formatCommentTime(comment.created_at)}</time>
+                        </div>
+                        <p>{comment.body}</p>
+                      </article>
+                    ))
+                  ) : <p className="selection-empty">No comments yet.</p>}
+                </div>
+                <label className="form-field comment-entry">
+                  <span>Add a comment</span>
+                  <textarea
+                    rows="2"
+                    maxLength={2000}
+                    value={commentDraft}
+                    onChange={(event) => setCommentDraft(event.target.value)}
+                    placeholder="Write a comment..."
+                  />
+                </label>
+                <button className="secondary-button comment-submit" type="button" onClick={addComment} disabled={saving || !commentDraft.trim()}>
+                  {saving ? 'Saving…' : 'Post comment'}
+                </button>
+              </section>
+            )}
+            {error && <p className="account-error" role="alert">{error}</p>}
             <div className="modal-actions">
               {editingTask && <button className="delete-button" type="button" onClick={deleteTask} disabled={saving}><Icon name="trash" size={16} /> Delete</button>}
               <button className="secondary-button" type="button" onClick={() => setModalOpen(false)}>Cancel</button>
@@ -731,7 +1197,7 @@ function App() {
               <div><span className="modal-kicker">A NEW SPACE</span><h2>Create a workspace</h2></div>
               <button className="icon-button" type="button" aria-label="Close dialog" onClick={() => setWorkspaceModalOpen(false)}><Icon name="close" /></button>
             </div>
-            <p className="account-intro">Each workspace has a separate board. Share its invite code to let another user join.</p>
+            <p className="account-intro">Each workspace has its own board. Personal workspaces stay private; workspaces support email invitations.</p>
             <label className="form-field">
               <span>Workspace name</span>
               <input autoFocus required maxLength={60} placeholder="e.g. Product team, Home projects" value={workspaceDraft.name} onChange={(event) => setWorkspaceDraft({ ...workspaceDraft, name: event.target.value })} />
@@ -752,25 +1218,35 @@ function App() {
         </div>
       )}
 
-      {joinWorkspaceModalOpen && (
-        <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) setJoinWorkspaceModalOpen(false) }}>
-          <form className="task-modal workspace-modal" onSubmit={joinWorkspace}>
-            <div className="modal-heading">
-              <div><span className="modal-kicker">JOIN A TEAM</span><h2>Join a workspace</h2></div>
-              <button className="icon-button" type="button" aria-label="Close dialog" onClick={() => setJoinWorkspaceModalOpen(false)}><Icon name="close" /></button>
-            </div>
-            <p className="account-intro">Paste an invite code from a workspace member. You’ll see that workspace’s full board, while My Tasks stays personal.</p>
-            <label className="form-field">
-              <span>Workspace invite code</span>
-              <input autoFocus required maxLength={64} placeholder="Paste invite code" value={inviteCodeDraft} onChange={(event) => setInviteCodeDraft(event.target.value)} />
-            </label>
-            {error && <p className="account-error" role="alert">{error}</p>}
-            <div className="modal-actions">
-              <button className="secondary-button" type="button" onClick={() => setJoinWorkspaceModalOpen(false)}>Cancel</button>
-              <button className="primary-button" type="submit" disabled={saving || !inviteCodeDraft.trim()}>{saving ? 'Joining…' : 'Join workspace'}</button>
-            </div>
-          </form>
-        </div>
+      {teamModalOpen && (
+        <TeamManagerDialog
+          title="Team members"
+          description="Invite app accounts to this work workspace by email. New users join after accepting their Supabase email invitation."
+          email={inviteEmail}
+          onEmailChange={setInviteEmail}
+          members={workspaceMembers}
+          canInvite={Boolean(user)}
+          message={inviteMessage}
+          onSubmit={inviteWorkspaceMember}
+          saving={saving}
+          error={error}
+          onClose={() => setTeamModalOpen(false)}
+        />
+      )}
+
+      {labelsModalOpen && (
+        <CollectionManagerDialog
+          title="Workspace labels"
+          description="Create colored labels to categorize and filter workspace tasks."
+          items={workspaceLabels}
+          draft={labelDraft}
+          onDraftChange={setLabelDraft}
+          onSubmit={createWorkspaceLabel}
+          onDelete={deleteWorkspaceLabel}
+          saving={saving}
+          error={error}
+          onClose={() => setLabelsModalOpen(false)}
+        />
       )}
 
       {accountOpen && (
@@ -796,12 +1272,9 @@ function WorkspacePicker({
   activeWorkspace,
   isLoading,
   isOpen,
-  inviteCopied,
   onToggle,
   onSelect,
   onCreate,
-  onJoin,
-  onCopyInvite,
 }) {
   return (
     <div className={`workspace-picker ${variant}`}>
@@ -830,19 +1303,170 @@ function WorkspacePicker({
               {workspace.id === activeWorkspace?.id && <Icon name="check" size={15} />}
             </button>
           ))}
-          {activeWorkspace?.invite_code && (
-            <div className="workspace-invite">
-              <span>INVITE CODE</span>
-              <div>
-                <code>{activeWorkspace.invite_code}</code>
-                <button type="button" aria-label="Copy invite code" onClick={onCopyInvite}><Icon name={inviteCopied ? 'check' : 'copy'} size={15} /></button>
-              </div>
-            </div>
-          )}
           <button className="workspace-create-button" type="button" onClick={onCreate}><Icon name="plus" size={16} /> Create workspace</button>
-          <button className="workspace-create-button join-workspace-button" type="button" onClick={onJoin}><Icon name="user" size={16} /> Join with invite code</button>
         </div>
       )}
+    </div>
+  )
+}
+
+function getInitials(name) {
+  return name.trim().split(/\s+/).slice(0, 2).map((part) => part[0]).join('').toUpperCase()
+}
+
+function formatCommentTime(value) {
+  return new Intl.DateTimeFormat('en', {
+    month: 'short',
+    day: 'numeric',
+    hour: 'numeric',
+    minute: '2-digit',
+  }).format(new Date(value))
+}
+
+function MemberAvatar({ member, small = false }) {
+  return (
+    <span
+      className={`member-avatar ${small ? 'member-avatar-small' : ''}`}
+      title={member.name}
+      aria-label={member.name}
+    >
+      {getInitials(member.name)}
+    </span>
+  )
+}
+
+function CollectionManagerDialog({
+  title,
+  description,
+  items,
+  draft,
+  onDraftChange,
+  onSubmit,
+  onDelete,
+  saving,
+  error,
+  onClose,
+}) {
+  return (
+    <div className="modal-backdrop collection-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose() }}>
+      <section className="task-modal collection-manager-modal">
+        <div className="modal-heading">
+          <div><span className="modal-kicker">TASK ORGANIZATION</span><h2>{title}</h2></div>
+          <button className="icon-button" type="button" aria-label="Close dialog" onClick={onClose}><Icon name="close" /></button>
+        </div>
+        <p className="account-intro">{description}</p>
+        <form onSubmit={onSubmit}>
+          <div className="collection-form-row">
+            <label className="form-field">
+              <span>Label name</span>
+              <input
+                autoFocus
+                required
+                maxLength={80}
+                value={draft.name}
+                onChange={(event) => onDraftChange({ ...draft, name: event.target.value })}
+                placeholder="e.g. Bug"
+              />
+            </label>
+            <label className="form-field color-field">
+              <span>Color</span>
+              <input
+                type="color"
+                value={draft.color}
+                onChange={(event) => onDraftChange({ ...draft, color: event.target.value })}
+                aria-label={`${isTeam ? 'Member' : 'Label'} color`}
+              />
+            </label>
+          </div>
+          <button className="primary-button collection-add-button" type="submit" disabled={saving || !draft.name.trim()}>
+            {saving ? 'Saving…' : 'Create label'}
+          </button>
+        </form>
+        {error && <p className="account-error" role="alert">{error}</p>}
+        <div className="collection-list">
+          <strong>Current labels</strong>
+          {items.length ? items.map((item) => (
+            <div className="collection-item" key={item.id}>
+              <span className="label-swatch" style={{ backgroundColor: item.color }} />
+              <span>{item.name}</span>
+              <button
+                className="icon-button collection-remove"
+                type="button"
+                aria-label={`Remove ${item.name}`}
+                title={`Remove ${item.name}`}
+                onClick={() => onDelete(item.id)}
+                disabled={saving}
+              >
+                <Icon name="trash" size={15} />
+              </button>
+            </div>
+          )) : <p className="selection-empty">No custom labels created yet.</p>}
+        </div>
+        <div className="modal-actions">
+          <button className="secondary-button" type="button" onClick={onClose}>Done</button>
+        </div>
+      </section>
+    </div>
+  )
+}
+
+function TeamManagerDialog({
+  title,
+  description,
+  email,
+  onEmailChange,
+  members,
+  canInvite,
+  message,
+  onSubmit,
+  saving,
+  error,
+  onClose,
+}) {
+  return (
+    <div className="modal-backdrop collection-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose() }}>
+      <section className="task-modal collection-manager-modal">
+        <div className="modal-heading">
+          <div><span className="modal-kicker">WORKSPACE MEMBERS</span><h2>{title}</h2></div>
+          <button className="icon-button" type="button" aria-label="Close dialog" onClick={onClose}><Icon name="close" /></button>
+        </div>
+        <p className="account-intro">{description}</p>
+        {canInvite ? (
+          <form onSubmit={onSubmit}>
+            <label className="form-field">
+              <span>Member email</span>
+              <input
+                autoFocus
+                type="email"
+                required
+                maxLength={254}
+                value={email}
+                onChange={(event) => onEmailChange(event.target.value)}
+                placeholder="name@example.com"
+              />
+            </label>
+            <button className="primary-button collection-add-button" type="submit" disabled={saving || !email.trim()}>
+              {saving ? 'Sending…' : 'Invite by email'}
+            </button>
+          </form>
+        ) : (
+          <p className="selection-empty">Sign in with an email account to invite workspace members.</p>
+        )}
+        {message && <p className="account-message" role="status">{message}</p>}
+        {error && <p className="account-error" role="alert">{error}</p>}
+        <div className="collection-list">
+          <strong>Current members</strong>
+          {members.length ? members.map((member) => (
+            <div className="collection-item" key={member.user_id}>
+              <MemberAvatar member={member} small />
+              <span className="workspace-member-copy"><strong>{member.name}</strong></span>
+            </div>
+          )) : <p className="selection-empty">No members found for this workspace.</p>}
+        </div>
+        <div className="modal-actions">
+          <button className="secondary-button" type="button" onClick={onClose}>Done</button>
+        </div>
+      </section>
     </div>
   )
 }

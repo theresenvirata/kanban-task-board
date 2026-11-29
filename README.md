@@ -1,72 +1,58 @@
 # Kanban Task Board
 
-A responsive Kanban board with workspace-scoped task data backed by Supabase.
-On first launch, the app automatically creates a Supabase anonymous guest
-session with the first name `Guest` and last name `User`. Create an email
-account or sign in from the account menu when desired; guest sessions and email
-accounts use separate Supabase identities.
+Kanban Task Board is a responsive workspace app for organizing tasks, tracking
+progress, and collaborating with teammates.
 
-Create separate personal and work workspaces, each with its own board and My
-Tasks view. Boards are visible only to workspace members. Share a workspace
-invite code to let another guest or account join; Board shows every workspace
-task, while My Tasks shows tasks assigned to you or unassigned tasks you
-created.
+## Accounts and workspaces
 
-## Set up Supabase
+- **Guest account:** A guest session starts automatically on first launch and
+  is labeled Guest User. The anonymous sign-in session is kept in the browser;
+  guest tasks and workspaces are stored in the connected Supabase project.
+  Keep using the same browser profile to return to that guest account.
+- **Email account:** Sign up or sign in with an email and password to use a
+  registered account. Signed-in users can add a first and last name from the
+  account menu.
+- **Separate identities:** A guest account and an email account are different
+  Supabase users. Signing in to an email account does not transfer guest tasks
+  or workspaces. Signing out starts a new guest session; it does not restore a
+  previous guest session if its browser data has been cleared.
+- **Personal and work workspaces:** Each workspace has its own board and My
+  Tasks view. A personal workspace is private to its owner. Workspaces can be
+  shared with invited members. “Personal workspace” describes a workspace
+  type; it is separate from whether you use a guest or email account.
 
-1. Create a Supabase project.
-2. In **Authentication → Providers → Anonymous Sign-Ins**, enable anonymous
-   sign-ins. Keep email/password enabled if you want to create or sign in to a
-   permanent account from the app.
-3. Open the SQL Editor and run the contents of [`supabase/schema.sql`](./supabase/schema.sql).
-   This is the SQL setup file: it creates workspaces, membership, invite-code
-   joining, and task tables; applies row-level security; and moves existing
-   tasks into their owners’ Personal workspaces. If you already ran an earlier
-   setup, run this updated script again.
-4. Copy `.env.example` to `.env.local` and set your project URL and publishable
-   (or legacy anon) key:
+Tasks and workspaces are stored in the connected Supabase project. Each task is
+associated with its creating user and workspace, and Supabase Row Level
+Security (RLS) restricts access to authorized workspace members.
 
-   ```env
-   VITE_SUPABASE_URL=https://your-project.supabase.co
-   VITE_SUPABASE_ANON_KEY=your-publishable-or-anon-key
-   ```
+## Boards and tasks
 
-   The frontend key is intended to be public; never put a `service_role` key in
-   a `VITE_` variable or commit real credentials.
-5. Install dependencies and start the app:
+- View the workspace board in four workflow columns: **To Do**, **In Progress**,
+  **In Review**, and **Done**.
+- Create tasks with a title and optional description, low/normal/high priority,
+  and due date.
+- Drag tasks between columns to update their status.
+- Search tasks and switch to **My Tasks** to focus on tasks assigned to you;
+  **Board** shows the tasks in the active workspace.
+- See due-date urgency on task cards, including due soon, due today, and
+  overdue indicators.
 
-   ```sh
-   npm install
-   npm run dev
-   ```
+## Collaboration and task details
 
-Tasks are queried and written directly from the browser. RLS restricts access
-to tasks in workspaces the current user belongs to; the frontend filter is not
-a security boundary. Each task records the authenticated Supabase user's UUID
-in `user_id`, including when the user is an anonymous guest. Guest tasks and
-workspaces are stored in the connected Supabase project, while the anonymous
-sign-in session is kept in the browser.
-Use the same browser profile to continue a guest session. Clearing browser data
-or signing out can make that guest identity inaccessible. Creating an email
-account or signing in switches to a separate user identity; guest tasks are not
-copied into the email account, and signing out starts a new guest session.
+- Invite real application members to work workspaces by email. Existing
+  accounts can be added, while new users receive an invitation and join after
+  accepting it.
+- Assign one or more current workspace members to a task. The task creator is
+  always included, and other members can be searched by name.
+- Create custom colored labels, apply multiple labels to tasks, and filter the
+  board by label.
+- Open task details to read and add comments. Comments appear chronologically
+  with timestamps.
+- Personal workspaces cannot have other members.
 
-Only signed-in email accounts can choose first and last names; those values are
-saved as Supabase Auth user metadata and edited from the account menu. Guest
-accounts always display as Guest User. No additional database table or schema
-change is needed.
+The app communicates directly with Supabase from the frontend and provides
+loading, empty, and error states to make sync and setup issues visible. Email
+invitations also require the Supabase invitation function and Auth email
+delivery to be configured.
 
-Workspaces that were previously upgraded from guest to email retain the same
-Supabase user ID. Those existing tasks cannot be automatically distinguished
-from later account tasks; use a different account if you need a fully separate
-identity.
-
-The JavaScript client in `src/lib/supabase.js` is app code and must not be
-pasted into the SQL Editor.
-
-## Development
-
-```sh
-npm run lint
-npm run build
-```
+Copyright © 2026 Therese Virata.

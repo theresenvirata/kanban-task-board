@@ -1224,6 +1224,81 @@
   font-weight: 650;
 }
 
+.workspace-visibility-field,
+.color-field {
+  min-width: 0;
+  margin: 0 0 15px;
+  padding: 0;
+  border: 0;
+}
+
+.workspace-visibility-field legend,
+.color-field legend {
+  margin-bottom: 8px;
+  color: #515951;
+  font-size: 10px;
+  font-weight: 650;
+}
+
+.workspace-visibility-toggle {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.workspace-visibility-option {
+  min-width: 0;
+  min-height: 60px;
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  padding: 10px;
+  border: 1px solid #e3e6e0;
+  border-radius: 8px;
+  color: #7b8279;
+  background: #fff;
+  text-align: left;
+  cursor: pointer;
+}
+
+.workspace-visibility-option.selected {
+  border-color: #9bad98;
+  color: var(--forest);
+  background: #f5f8f3;
+  box-shadow: 0 0 0 2px #7892771a;
+}
+
+.workspace-visibility-option > svg {
+  flex: 0 0 auto;
+  margin-top: 1px;
+}
+
+.workspace-visibility-option > span {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.workspace-visibility-option strong {
+  color: #4a514a;
+  font-size: 10px;
+  font-weight: 650;
+}
+
+.workspace-visibility-option small {
+  color: #858b84;
+  font-size: 9px;
+  line-height: 1.4;
+}
+
+.workspace-visibility-note {
+  margin: 8px 0 0;
+  color: #858b84;
+  font-size: 9px;
+  line-height: 1.5;
+}
+
 .form-field small {
   margin-left: 4px;
   color: #9a9e97;
@@ -1443,13 +1518,46 @@
 }
 
 .color-field {
-  flex: 0 0 72px;
+  flex: 0 0 170px;
 }
 
-.color-field input[type="color"] {
-  min-height: 38px;
-  padding: 4px;
+.tag-color-picker {
+  display: grid;
+  grid-template-columns: repeat(5, 25px);
+  gap: 7px;
+  padding: 2px;
+}
+
+.tag-color-swatch {
+  width: 25px;
+  height: 25px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 2px solid #fff;
+  border-radius: 50%;
+  outline: 1px solid #dfe3dd;
+  color: #fff;
+  background: var(--tag-color);
   cursor: pointer;
+}
+
+.tag-color-swatch[aria-checked="true"] {
+  outline: 2px solid var(--forest);
+  outline-offset: 1px;
+}
+
+.tag-color-swatch:focus-visible {
+  outline: 2px solid #293d2d;
+  outline-offset: 2px;
+}
+
+.tag-color-note {
+  display: block;
+  margin-top: 6px;
+  color: #858b84;
+  font-size: 8px;
+  line-height: 1.4;
 }
 
 .collection-add-button {

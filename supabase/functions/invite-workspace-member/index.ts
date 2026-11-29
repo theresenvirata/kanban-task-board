@@ -66,7 +66,7 @@ Deno.serve(async (request) => {
     return respond(404, { error: 'Workspace not found or you do not have access to it.' })
   }
   if (workspace.type !== 'work') {
-    return respond(403, { error: 'Personal workspaces are private and cannot have invited members.' })
+    return respond(403, { error: 'Private workspaces cannot have invited members.' })
   }
 
   const { data: membership, error: membershipError } = await callerClient
@@ -132,6 +132,11 @@ Deno.serve(async (request) => {
     return respond(200, { status: 'added', email })
   }
 
+  const appUrl = Deno.env.get('APP_URL')
+  if (!appUrl) {
+    return respond(500, { error: 'Set the APP_URL Edge Function secret to your deployed app URL before sending invitations.' })
+  }
+
   const { data: invitation, error: invitationError } = await adminClient
     .from('workspace_invitations')
     .insert({
@@ -145,10 +150,9 @@ Deno.serve(async (request) => {
     return respond(500, { error: `Could not save the invitation: ${invitationError.message}` })
   }
 
-  const appUrl = Deno.env.get('APP_URL')
   const { error: authInviteError } = await adminClient.auth.admin.inviteUserByEmail(
     email,
-    appUrl ? { redirectTo: appUrl } : undefined,
+    { redirectTo: appUrl },
   )
   if (authInviteError) {
     const { error: cleanupError } = await adminClient

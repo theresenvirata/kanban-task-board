@@ -16,10 +16,11 @@ progress, and collaborating with teammates.
   Supabase users. Signing in to an email account does not transfer guest tasks
   or workspaces. Signing out starts a new guest session; it does not restore a
   previous guest session if its browser data has been cleared.
-- **Personal and work workspaces:** Each workspace has its own board and My
-  Tasks view. A personal workspace is private to its owner. Workspaces can be
-  shared with invited members. “Personal workspace” describes a workspace
-  type; it is separate from whether you use a guest or email account.
+- **Personal and shareable workspaces:** Every account gets a private Personal
+  workspace. Additional workspaces can be private or public (invite-only);
+  public workspaces are not visible to everyone. Each workspace has its own
+  board and My Tasks view. Workspace type is separate from whether you use a
+  guest or email account.
 
 Tasks and workspaces are stored in the connected Supabase project. Each task is
 associated with its creating user and workspace, and Supabase Row Level
@@ -39,16 +40,17 @@ Security (RLS) restricts access to authorized workspace members.
 
 ## Collaboration and task details
 
-- Invite real application members to work workspaces by email. Existing
+- Invite real application members to public workspaces by email. Existing
   accounts can be added, while new users receive an invitation and join after
   accepting it.
-- Assign one or more current workspace members to a task. The task creator is
-  always included, and other members can be searched by name.
-- Create custom colored labels, apply multiple labels to tasks, and filter the
-  board by label.
+- Assign one or more current workspace members to tasks in public workspaces.
+  The task creator is always included, and other members can be searched by
+  name. Private workspaces do not support task assignees.
+- Create tags using a ten-color palette, apply multiple tags to tasks, and
+  filter the board by tag.
 - Open task details to read and add comments. Comments appear chronologically
   with timestamps.
-- Personal workspaces cannot have other members.
+- Private workspaces cannot have other members or task assignees.
 
 The app communicates directly with Supabase from the frontend and provides
 loading, empty, and error states to make sync and setup issues visible. Email
@@ -60,16 +62,24 @@ deploy the function:
 supabase functions deploy invite-workspace-member
 ```
 
-Configure Supabase Auth email delivery and the allowed redirect URLs for
-invitation links. Set the optional `APP_URL` Edge Function secret if the app's
-URL differs from the Supabase Auth Site URL. Keep `SUPABASE_SERVICE_ROLE_KEY`
-only in the Edge Function environment; never put it in a frontend `VITE_`
-variable. If the app reports that it could not reach the invitation service,
-check that the function is deployed to the same Supabase project configured in
-`.env.local`, then inspect its logs and the browser network error. If the
-function reports permission denied for `workspace_invitations`, run
-[`supabase/invite_function_permissions.sql`](./supabase/invite_function_permissions.sql)
-in the Supabase SQL Editor to grant its server-side role the required access.
+Configure Supabase Auth email delivery and allow the deployed website URL in
+**Authentication → URL Configuration → Redirect URLs**. New-account
+confirmation redirects to the current app origin; invitation redirects use the
+`APP_URL` Edge Function secret, which should be set to the deployed website:
+
+```sh
+npx supabase secrets set APP_URL=https://your-deployed-site.example
+```
+
+Keep `SUPABASE_SERVICE_ROLE_KEY` only in the Edge Function environment; never
+put it in a frontend `VITE_` variable. If the app reports that it could not
+reach the invitation service, check that the function is deployed to the same
+Supabase project configured in `.env.local`, then inspect its logs and the
+browser network error. The canonical database setup is
+[`supabase/schema.sql`](./supabase/schema.sql). It includes the invitation
+service-role permissions and database guards that prevent task assignees in
+private workspaces. Apply this schema in the Supabase SQL Editor when setting
+up the project.
 
 Tags can be created, renamed, recolored, and removed from **Manage tags**.
 The tag manager shows how many tasks use each tag; deleting a tag also removes

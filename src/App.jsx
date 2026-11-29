@@ -11,6 +11,19 @@ const columns = [
 ]
 
 const priorities = ['low', 'normal', 'high']
+const tagColors = [
+  { name: 'Sage', color: '#738f79' },
+  { name: 'Blue', color: '#567c9f' },
+  { name: 'Violet', color: '#8064a2' },
+  { name: 'Amber', color: '#b57d32' },
+  { name: 'Rose', color: '#b65d70' },
+  { name: 'Teal', color: '#3f8c87' },
+  { name: 'Coral', color: '#c86f5c' },
+  { name: 'Slate', color: '#657483' },
+  { name: 'Plum', color: '#965b83' },
+  { name: 'Navy', color: '#405e85' },
+]
+const defaultTagColor = tagColors[0].color
 
 async function getInviteErrorMessage(error) {
   if (!(error instanceof FunctionsHttpError)) return error.message
@@ -139,10 +152,12 @@ async function fetchTasks(workspaceId) {
   }
 }
 
-function attachWorkspaceMembers(tasks, workspaceMembers) {
+function attachWorkspaceMembers(tasks, workspaceMembers, workspaceType) {
   const memberById = new Map(workspaceMembers.map((member) => [member.user_id, member]))
   return tasks.map((task) => {
-    const assigneeIds = new Set([task.user_id, ...(task.assigneeIds ?? [])])
+    const assigneeIds = workspaceType === 'personal'
+      ? []
+      : new Set([task.user_id, ...(task.assigneeIds ?? [])])
     return {
       ...task,
       assignees: [...assigneeIds].map((id) => memberById.get(id)).filter(Boolean),
@@ -217,7 +232,7 @@ function App() {
   const [teamModalOpen, setTeamModalOpen] = useState(false)
   const [labelsModalOpen, setLabelsModalOpen] = useState(false)
   const [memberSearch, setMemberSearch] = useState('')
-  const [labelDraft, setLabelDraft] = useState({ id: null, name: '', color: '#738f79' })
+  const [labelDraft, setLabelDraft] = useState({ id: null, name: '', color: defaultTagColor })
   const [comments, setComments] = useState([])
   const [commentsLoading, setCommentsLoading] = useState(false)
   const [commentDraft, setCommentDraft] = useState('')
@@ -245,11 +260,11 @@ function App() {
     if (taskError) {
       setError(taskError.message)
     } else {
-      setTasks(attachWorkspaceMembers(data ?? [], workspaceMembers))
+      setTasks(attachWorkspaceMembers(data ?? [], workspaceMembers, activeWorkspace?.type))
       setError('')
     }
     setLoading(false)
-  }, [userId, activeWorkspaceId, workspaceMembers])
+  }, [userId, activeWorkspaceId, workspaceMembers, activeWorkspace?.type])
 
   useEffect(() => {
     if (!supabase) return undefined
@@ -355,7 +370,7 @@ function App() {
       if (!active) return
       const members = memberResult.data ?? []
       setWorkspaceMembers(members)
-      setTasks(attachWorkspaceMembers(taskResult.data ?? [], members))
+      setTasks(attachWorkspaceMembers(taskResult.data ?? [], members, activeWorkspace.type))
       setWorkspaceLabels(labelResult.data ?? [])
       const loadError = taskResult.error
         ? `Could not load tasks: ${taskResult.error.message}`
@@ -377,8 +392,10 @@ function App() {
   const workspaceTasks = tasks
 
   const myTasks = useMemo(
-    () => workspaceTasks.filter((task) => task.assignees?.some((member) => member.user_id === user?.id)),
-    [user, workspaceTasks],
+    () => workspaceTasks.filter((task) => activeWorkspace?.type === 'personal'
+      ? task.user_id === user?.id
+      : task.assignees?.some((member) => member.user_id === user?.id)),
+    [activeWorkspace?.type, user, workspaceTasks],
   )
 
   const viewTasks = useMemo(
@@ -408,7 +425,11 @@ function App() {
   const openNewTask = (status = 'todo') => {
     commentsRequestId.current += 1
     setEditingTask(null)
-    setTaskDraft({ ...emptyTask, status, assigneeIds: userId ? [userId] : [] })
+    setTaskDraft({
+      ...emptyTask,
+      status,
+      assigneeIds: activeWorkspace?.type === 'work' && userId ? [userId] : [],
+    })
     setMemberSearch('')
     setComments([])
     setCommentsLoading(false)
@@ -447,7 +468,7 @@ function App() {
   }
 
   const openLabelsManager = () => {
-    setLabelDraft({ id: null, name: '', color: '#738f79' })
+    setLabelDraft({ id: null, name: '', color: defaultTagColor })
     setError('')
     setLabelsModalOpen(true)
   }
@@ -557,7 +578,7 @@ function App() {
         ...task,
         labels: (task.labels ?? []).map((label) => label.id === data.id ? data : label),
       })))
-      setLabelDraft({ id: null, name: '', color: '#738f79' })
+      setLabelDraft({ id: null, name: '', color: defaultTagColor })
     }
     setSaving(false)
   }
@@ -581,7 +602,7 @@ function App() {
       setWorkspaceLabels((current) => current.filter((label) => label.id !== labelId))
       if (labelFilter === labelId) setLabelFilter('')
       setLabelDraft((current) => current.id === labelId
-        ? { id: null, name: '', color: '#738f79' }
+        ? { id: null, name: '', color: defaultTagColor }
         : current)
       await loadTasks()
     }
@@ -621,7 +642,9 @@ function App() {
       status: task.status,
       priority: task.priority ?? 'normal',
       due_date: task.due_date ?? '',
-      assigneeIds: (task.assignees ?? []).map((member) => member.user_id),
+      assigneeIds: activeWorkspace?.type === 'work'
+        ? (task.assignees ?? []).map((member) => member.user_id)
+        : [],
       labelIds: (task.labels ?? []).map((label) => label.id),
     })
     setMemberSearch('')
@@ -684,7 +707,9 @@ function App() {
     const linkError = await syncTaskLinks(
       taskId,
       activeWorkspaceId,
-      taskDraft.assigneeIds.filter((assigneeId) => assigneeId !== (editingTask?.user_id ?? user.id)),
+      activeWorkspace?.type === 'work'
+        ? taskDraft.assigneeIds.filter((assigneeId) => assigneeId !== (editingTask?.user_id ?? user.id))
+        : [],
       taskDraft.labelIds,
     )
     if (linkError) {
@@ -777,7 +802,11 @@ function App() {
     setAccountMessage('')
 
     const result = mode === 'create'
-      ? await supabase.auth.signUp({ email, password })
+      ? await supabase.auth.signUp({
+        email,
+        password,
+        options: { emailRedirectTo: window.location.origin },
+      })
       : await supabase.auth.signInWithPassword({ email, password })
 
     if (result.error) {
@@ -1102,7 +1131,7 @@ function App() {
             )
           })}
         </section>
-        <footer className="board-footer"><span>Move tasks by dragging them between columns</span><span className="keyboard-hint"><Icon name="lock" size={13} /> Visible to workspace members</span></footer>
+        <footer className="board-footer"><span>Move tasks by dragging them between columns</span><span className="keyboard-hint"><Icon name="lock" size={13} />{activeWorkspace?.type === 'work' ? 'Visible to invited workspace members' : 'Private to you'}</span></footer>
       </main>
 
       {modalOpen && (
@@ -1119,45 +1148,45 @@ function App() {
               <label className="form-field"><span>Priority</span><select value={taskDraft.priority} onChange={(event) => setTaskDraft({ ...taskDraft, priority: event.target.value })}>{priorities.map((priority) => <option value={priority} key={priority}>{priority[0].toUpperCase() + priority.slice(1)}</option>)}</select></label>
             </div>
             <label className="form-field due-field"><span>Due date <small>Optional</small></span><input type="date" value={taskDraft.due_date} onChange={(event) => setTaskDraft({ ...taskDraft, due_date: event.target.value })} /></label>
-            <section className="task-detail-section">
-              <div className="task-section-heading">
-                <strong>Assignees</strong>
-                {activeWorkspace?.type === 'work' && (
+            {activeWorkspace?.type === 'work' && (
+              <section className="task-detail-section">
+                <div className="task-section-heading">
+                  <strong>Assignees</strong>
                   <button className="inline-manage" type="button" onClick={openTeamManager}>Invite members</button>
-                )}
-              </div>
-              <label className="form-field member-search-field">
-                <span>Search workspace members by name</span>
-                <input
-                  type="search"
-                  value={memberSearch}
-                  onChange={(event) => setMemberSearch(event.target.value)}
-                  placeholder="Search members..."
-                  aria-label="Search workspace members by name"
-                />
-              </label>
-              {matchingTaskMembers.length ? (
-                <div className="selection-grid">
-                  {matchingTaskMembers.map((member) => (
-                    <label className={`selection-option ${member.user_id === taskCreatorId ? 'selection-option-fixed' : ''}`} key={member.user_id}>
-                      <input
-                        type="checkbox"
-                        checked={member.user_id === taskCreatorId || taskDraft.assigneeIds.includes(member.user_id)}
-                        disabled={member.user_id === taskCreatorId}
-                        onChange={(event) => setTaskDraft((current) => ({
-                          ...current,
-                          assigneeIds: event.target.checked
-                            ? [...new Set([...current.assigneeIds, member.user_id])]
-                            : current.assigneeIds.filter((id) => id !== member.user_id),
-                        }))}
-                      />
-                      <MemberAvatar member={member} small />
-                      <span>{member.name}{member.user_id === taskCreatorId ? ' · creator' : ''}</span>
-                    </label>
-                  ))}
                 </div>
-              ) : <p className="selection-empty">No workspace members match that name.</p>}
-            </section>
+                <label className="form-field member-search-field">
+                  <span>Search workspace members by name</span>
+                  <input
+                    type="search"
+                    value={memberSearch}
+                    onChange={(event) => setMemberSearch(event.target.value)}
+                    placeholder="Search members..."
+                    aria-label="Search workspace members by name"
+                  />
+                </label>
+                {matchingTaskMembers.length ? (
+                  <div className="selection-grid">
+                    {matchingTaskMembers.map((member) => (
+                      <label className={`selection-option ${member.user_id === taskCreatorId ? 'selection-option-fixed' : ''}`} key={member.user_id}>
+                        <input
+                          type="checkbox"
+                          checked={member.user_id === taskCreatorId || taskDraft.assigneeIds.includes(member.user_id)}
+                          disabled={member.user_id === taskCreatorId}
+                          onChange={(event) => setTaskDraft((current) => ({
+                            ...current,
+                            assigneeIds: event.target.checked
+                              ? [...new Set([...current.assigneeIds, member.user_id])]
+                              : current.assigneeIds.filter((id) => id !== member.user_id),
+                          }))}
+                        />
+                        <MemberAvatar member={member} small />
+                        <span>{member.name}{member.user_id === taskCreatorId ? ' · creator' : ''}</span>
+                      </label>
+                    ))}
+                  </div>
+                ) : <p className="selection-empty">No workspace members match that name.</p>}
+              </section>
+            )}
             <section className="task-detail-section">
               <div className="task-section-heading">
                 <strong>Tags</strong>
@@ -1235,18 +1264,35 @@ function App() {
               <div><span className="modal-kicker">A NEW SPACE</span><h2>Create a workspace</h2></div>
               <button className="icon-button" type="button" aria-label="Close dialog" onClick={() => setWorkspaceModalOpen(false)}><Icon name="close" /></button>
             </div>
-            <p className="account-intro">Each workspace has its own board. Personal workspaces stay private; workspaces support email invitations.</p>
+            <p className="account-intro">Every account keeps a private Personal workspace. Choose whether this additional workspace is private or shareable by invitation.</p>
             <label className="form-field">
               <span>Workspace name</span>
               <input autoFocus required maxLength={60} placeholder="e.g. Product team, Home projects" value={workspaceDraft.name} onChange={(event) => setWorkspaceDraft({ ...workspaceDraft, name: event.target.value })} />
             </label>
-            <label className="form-field">
-              <span>Workspace type</span>
-              <select value={workspaceDraft.type} onChange={(event) => setWorkspaceDraft({ ...workspaceDraft, type: event.target.value })}>
-                <option value="personal">Personal</option>
-                <option value="work">Work</option>
-              </select>
-            </label>
+            <fieldset className="workspace-visibility-field">
+              <legend>Workspace access</legend>
+              <div className="workspace-visibility-toggle" role="group" aria-label="Workspace access">
+                <button
+                  className={`workspace-visibility-option ${workspaceDraft.type === 'personal' ? 'selected' : ''}`}
+                  type="button"
+                  aria-pressed={workspaceDraft.type === 'personal'}
+                  onClick={() => setWorkspaceDraft((current) => ({ ...current, type: 'personal' }))}
+                >
+                  <Icon name="lock" size={16} />
+                  <span><strong>Private</strong><small>Only you can access it</small></span>
+                </button>
+                <button
+                  className={`workspace-visibility-option ${workspaceDraft.type === 'work' ? 'selected' : ''}`}
+                  type="button"
+                  aria-pressed={workspaceDraft.type === 'work'}
+                  onClick={() => setWorkspaceDraft((current) => ({ ...current, type: 'work' }))}
+                >
+                  <Icon name="work" size={16} />
+                  <span><strong>Public</strong><small>Invite members to share it</small></span>
+                </button>
+              </div>
+              <p className="workspace-visibility-note">Public workspaces are invite-only; they are not visible to everyone.</p>
+            </fieldset>
             {error && <p className="account-error" role="alert">{error}</p>}
             <div className="modal-actions">
               <button className="secondary-button" type="button" onClick={() => setWorkspaceModalOpen(false)}>Cancel</button>
@@ -1259,7 +1305,7 @@ function App() {
       {teamModalOpen && (
         <TeamManagerDialog
           title="Team members"
-          description="Invite app accounts to this work workspace by email. New users join after accepting their Supabase email invitation."
+          description="Invite app accounts to this public workspace by email. New users join after accepting their Supabase email invitation."
           email={inviteEmail}
           onEmailChange={setInviteEmail}
           members={workspaceMembers}
@@ -1283,7 +1329,7 @@ function App() {
           onSubmit={saveWorkspaceLabel}
           onDelete={deleteWorkspaceLabel}
           onEdit={(item) => setLabelDraft({ id: item.id, name: item.name, color: item.color })}
-          onCancelEdit={() => setLabelDraft({ id: null, name: '', color: '#738f79' })}
+          onCancelEdit={() => setLabelDraft({ id: null, name: '', color: defaultTagColor })}
           saving={saving}
           error={error}
           onClose={() => setLabelsModalOpen(false)}
@@ -1325,7 +1371,7 @@ function WorkspacePicker({
         </span>
         <span className="workspace-copy">
           <strong>{activeWorkspace?.name ?? (isLoading ? 'Loading workspace' : isSupabaseConfigured ? 'Workspace unavailable' : 'Connect Supabase')}</strong>
-          <small>{activeWorkspace ? `${activeWorkspace.type === 'work' ? 'Work' : 'Personal'} workspace` : isLoading ? 'Please wait' : 'Workspace setup required'}</small>
+          <small>{activeWorkspace ? activeWorkspace.type === 'work' ? 'Public · invite-only' : 'Private workspace' : isLoading ? 'Please wait' : 'Workspace setup required'}</small>
         </span>
         <Icon name="chevron" size={16} />
       </button>
@@ -1340,7 +1386,7 @@ function WorkspacePicker({
               onClick={() => onSelect(workspace.id)}
             >
               <span className={`workspace-option-icon ${workspace.type === 'work' ? 'workspace-option-work' : ''}`}><Icon name={workspace.type === 'work' ? 'work' : 'home'} size={15} /></span>
-              <span className="workspace-option-copy"><strong>{workspace.name}</strong><small>{workspace.type === 'work' ? 'Work' : 'Personal'}</small></span>
+              <span className="workspace-option-copy"><strong>{workspace.name}</strong><small>{workspace.type === 'work' ? 'Public · invite-only' : 'Private'}</small></span>
               {workspace.id === activeWorkspace?.id && <Icon name="check" size={15} />}
             </button>
           ))}
@@ -1412,15 +1458,29 @@ function TagManagerDialog({
                 placeholder="e.g. Bug"
               />
             </label>
-            <label className="form-field color-field">
-              <span>Color</span>
-              <input
-                type="color"
-                value={draft.color}
-                onChange={(event) => onDraftChange({ ...draft, color: event.target.value })}
-                aria-label="Tag color"
-              />
-            </label>
+            <fieldset className="form-field color-field">
+              <legend>Tag color</legend>
+              <div className="tag-color-picker" role="radiogroup" aria-label="Tag color">
+                {tagColors.map((tagColor) => (
+                  <button
+                    className="tag-color-swatch"
+                    key={tagColor.color}
+                    type="button"
+                    role="radio"
+                    aria-label={tagColor.name}
+                    aria-checked={draft.color === tagColor.color}
+                    title={tagColor.name}
+                    style={{ '--tag-color': tagColor.color }}
+                    onClick={() => onDraftChange({ ...draft, color: tagColor.color })}
+                  >
+                    {draft.color === tagColor.color && <Icon name="check" size={15} />}
+                  </button>
+                ))}
+              </div>
+              {!tagColors.some((tagColor) => tagColor.color === draft.color) && (
+                <small className="tag-color-note">This tag has a custom color. Choose a palette color to replace it.</small>
+              )}
+            </fieldset>
           </div>
           <div className="collection-form-actions">
             <button className="primary-button collection-add-button" type="submit" disabled={saving || !draft.name.trim()}>

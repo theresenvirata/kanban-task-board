@@ -1,6 +1,6 @@
 # Kanban Task Board
 
-Kanban Task Board is a responsive workspace app for organizing tasks, tracking
+This kanban task baord is a responsive workspace app for organizing tasks, tracking
 progress, and collaborating with teammates.
 
 ## Accounts and workspaces
@@ -9,13 +9,15 @@ progress, and collaborating with teammates.
   is labeled Guest User. The anonymous sign-in session is kept in the browser;
   guest tasks and workspaces are stored in the connected Supabase project.
   Keep using the same browser profile to return to that guest account.
-- **Email account:** Sign up or sign in with an email and password to use a
-  registered account. Signed-in users can add a first and last name from the
-  account menu.
-- **Separate identities:** A guest account and an email account are different
-  Supabase users. Signing in to an email account does not transfer guest tasks
-  or workspaces. Signing out starts a new guest session; it does not restore a
-  previous guest session if its browser data has been cleared.
+- **Email authentication limitation:** Email/password authentication is not
+  currently available in the deployed demo because of the Supabase project's
+  email/auth limits. Use the automatically created guest account to try the
+  app. The account UI in the code requires a working Supabase Auth email
+  configuration before email sign-up, confirmation, or sign-in can be relied on.
+- **Guest data:** Guest accounts are separate Supabase identities. Signing out
+  starts a new guest session; it does not restore the previous guest identity
+  if its browser data has been cleared. Guest data is not transferred to an
+  email account if email authentication is enabled later.
 - **Personal and shareable workspaces:** Every account gets a private Personal
   workspace. Additional workspaces can be private or public (invite-only);
   public workspaces are not visible to everyone. Each workspace has its own
@@ -43,9 +45,10 @@ Security (RLS) restricts access to authorized workspace members.
 
 ## Collaboration and task details
 
-- Invite real application members to public workspaces by email. Existing
-  accounts can be added, while new users receive an invitation and join after
-  accepting it.
+- Invite registered application members to public workspaces by email.
+  Existing accounts can be added directly. Inviting someone who does not yet
+  have an account requires Supabase Auth email delivery, which may be
+  restricted by the current project's email limits.
 - Assign one or more current workspace members to tasks in public workspaces.
   The task creator is always included, and other members can be searched by
   name. Private workspaces do not support task assignees.
@@ -58,31 +61,10 @@ Security (RLS) restricts access to authorized workspace members.
 The app communicates directly with Supabase from the frontend and provides
 loading, empty, and error states to make sync and setup issues visible. Email
 invitations use a Supabase Edge Function so the service-role key never reaches
-the browser. From the project root, link the Supabase CLI to your project and
-deploy the function:
-
-```sh
-supabase functions deploy invite-workspace-member
-```
-
-Configure Supabase Auth email delivery and allow the deployed website URL in
-**Authentication → URL Configuration → Redirect URLs**. New-account
-confirmation redirects to the current app origin; invitation redirects use the
-`APP_URL` Edge Function secret, which should be set to the deployed website:
-
-```sh
-npx supabase secrets set APP_URL=https://your-deployed-site.example
-```
-
-Keep `SUPABASE_SERVICE_ROLE_KEY` only in the Edge Function environment; never
-put it in a frontend `VITE_` variable. If the app reports that it could not
-reach the invitation service, check that the function is deployed to the same
-Supabase project configured in `.env.local`, then inspect its logs and the
-browser network error. The canonical database setup is
-[`supabase/schema.sql`](./supabase/schema.sql). It includes the invitation
-service-role permissions, private-workspace assignment guards, and Supabase
-Realtime publication setup. Apply this schema in the Supabase SQL Editor when
-setting up the project or enabling live updates on an existing database.
+the browser. The selected workspace and Board/My Tasks view are restored after
+a refresh, and connected sessions receive live task, tag, assignment, comment,
+and workspace updates through Supabase Realtime. On small screens, the board
+columns can be scrolled horizontally.
 
 Tags can be created, renamed, recolored, and removed from **Manage tags**.
 The tag manager shows how many tasks use each tag; deleting a tag also removes

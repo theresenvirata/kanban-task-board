@@ -685,8 +685,10 @@ revoke all on public.workspaces, public.workspace_members, public.tasks,
 
 grant select, insert, update, delete on public.workspaces to authenticated;
 grant select on public.workspace_members to authenticated;
-grant select, insert, delete on public.tasks to authenticated;
-grant update (title, status, workspace_id, description, priority, due_date, assignee_id)
+grant select, delete on public.tasks to authenticated;
+grant insert (title, status, user_id, workspace_id, description, priority, due_date)
+  on public.tasks to authenticated;
+grant update (title, status, workspace_id, description, priority, due_date)
   on public.tasks to authenticated;
 grant select, insert, delete on public.workspace_labels to authenticated;
 grant update (name, color) on public.workspace_labels to authenticated;
